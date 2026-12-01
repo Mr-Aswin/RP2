@@ -9,10 +9,10 @@ into SQLite database, retrieve metrics, and fetch recent records.
 from pathlib import Path
 from typing import Any
 from sqlalchemy import select, func, desc
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.db.database import SessionLocal
-from app.db.models import Document, Product, Recall
+from app.db.models import Document, Product, Recall, ProductRecallMatch, Evidence
 from app.schemas import ProductCreate
 
 
@@ -91,12 +91,14 @@ def get_dashboard_metrics(session: Session | None = None) -> dict[str, int]:
         ) or 0
         product_count = session.scalar(select(func.count(Product.id))) or 0
         recall_count = session.scalar(select(func.count(Recall.id))) or 0
+        match_count = session.scalar(select(func.count(ProductRecallMatch.id))) or 0
 
         return {
             "uploaded_documents": doc_count,
             "processed_documents": processed_count,
             "products_extracted": product_count,
             "recalls_available": recall_count,
+            "recall_matches": match_count,
         }
     finally:
         if should_close:
@@ -156,6 +158,167 @@ def get_available_recalls(
             )
         stmt = stmt.limit(limit)
         return list(session.scalars(stmt).all())
+    finally:
+        if should_close:
+            session.close()
+
+
+def get_recent_recall_matches(
+    limit: int = 15,
+    session: Session | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch recent product-recall matches with linked product and recall details."""
+    should_close = False
+    if session is None:
+        session = SessionLocal()
+        should_close = True
+
+    try:
+        stmt = (
+            select(ProductRecallMatch)
+            .options(
+                joinedload(ProductRecallMatch.product),
+                joinedload(ProductRecallMatch.recall),
+            )
+            .order_by(desc(ProductRecallMatch.created_at), desc(ProductRecallMatch.id))
+            .limit(limit)
+        )
+        matches = session.scalars(stmt).unique().all()
+        results = []
+        for m in matches:
+            results.append({
+                "match_id": m.id,
+                "product_id": m.product_id,
+                "product_name": m.product.product_name if m.product else None,
+                "brand": m.product.brand if m.product else None,
+                "model_number": m.product.model_number if m.product else None,
+                "recall_id": m.recall_id,
+                "external_recall_id": m.recall.external_recall_id if m.recall else None,
+                "recall_product_name": m.recall.product_name if m.recall else None,
+                "manufacturer": m.recall.manufacturer if m.recall else None,
+                "recall_date": m.recall.recall_date if m.recall else None,
+                "similarity_score": m.similarity_score,
+                "match_status": m.match_status,
+                "source_url": m.recall.source_url if m.recall else None,
+                "created_at": m.created_at,
+            })
+        return results
+    finally:
+        if should_close:
+            session.close()
+
+
+def get_product_recall_details(
+    product_id: int,
+    session: Session | None = None,
+) -> dict[str, Any] | None:
+    """Retrieve a product, its documents, recall matches, and saved evidence."""
+    should_close = False
+    if session is None:
+        session = SessionLocal()
+        should_close = True
+
+    try:
+        stmt = (
+            select(Product)
+            .options(
+                joinedload(Product.documents),
+                joinedload(Product.matches).joinedload(ProductRecallMatch.recall),
+                joinedload(Product.matches)
+                .joinedload(ProductRecallMatch.evidence)
+                .joinedload(Evidence.document),
+            )
+            .where(Product.id == product_id)
+        )
+        product = session.scalars(stmt).unique().first()
+        if not product:
+            return None
+
+        matches_data = []
+        sorted_matches = sorted(
+            product.matches,
+            key=lambda m: (m.similarity_score or 0.0, m.id),
+            reverse=True,
+        )
+        for m in sorted_matches:
+            ev_list = [
+                {
+                    "id": ev.id,
+                    "match_id": ev.match_id,
+                    "document_id": ev.document_id,
+                    "document_name": ev.document.file_name if ev.document else None,
+                    "evidence_text": ev.evidence_text,
+                    "evidence_type": ev.evidence_type,
+                    "source_url": ev.source_url,
+                }
+                for ev in m.evidence
+            ]
+            matches_data.append({
+                "match_id": m.id,
+                "recall_id": m.recall_id,
+                "external_recall_id": m.recall.external_recall_id if m.recall else None,
+                "recall_product_name": m.recall.product_name if m.recall else None,
+                "manufacturer": m.recall.manufacturer if m.recall else None,
+                "model_numbers": m.recall.model_numbers if m.recall else [],
+                "recall_date": m.recall.recall_date if m.recall else None,
+                "hazard_description": m.recall.hazard_description if m.recall else None,
+                "remedy": m.recall.remedy if m.recall else None,
+                "source_url": m.recall.source_url if m.recall else None,
+                "similarity_score": m.similarity_score,
+                "match_status": m.match_status,
+                "evidence": ev_list,
+            })
+
+        return {
+            "product": {
+                "id": product.id,
+                "product_name": product.product_name,
+                "brand": product.brand,
+                "model_number": product.model_number,
+                "serial_number": product.serial_number,
+                "product_category": product.product_category,
+                "created_at": product.created_at,
+            },
+            "documents": [
+                {
+                    "id": d.id,
+                    "file_name": d.file_name,
+                    "document_type": d.document_type,
+                    "uploaded_at": d.uploaded_at,
+                }
+                for d in product.documents
+            ],
+            "matches": matches_data,
+        }
+    finally:
+        if should_close:
+            session.close()
+
+
+def run_recall_matching_and_evidence(
+    product_id: int,
+    session: Session | None = None,
+) -> list[dict[str, Any]]:
+    """Run RapidFuzz matching and evidence persistence for a saved product."""
+    from app.matching.matcher import match_product_to_recalls
+    from app.rag.evidence_retriever import retrieve_and_save_evidence
+
+    should_close = False
+    if session is None:
+        session = SessionLocal()
+        should_close = True
+
+    try:
+        product = session.get(Product, product_id)
+        if not product:
+            raise ValueError(f"Product {product_id} not found")
+
+        matches = match_product_to_recalls(product, db=session)
+        for m in matches:
+            match_id = m.get("match_id")
+            if match_id is not None:
+                retrieve_and_save_evidence(match_id=match_id, db=session)
+        return matches
     finally:
         if should_close:
             session.close()

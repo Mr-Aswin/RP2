@@ -36,45 +36,119 @@ DEFAULT_QUERIES = [
 ]
 
 
+from urllib.parse import urlparse
+
+_NOISE_MODEL_PREFIXES = re.compile(
+    r"^(?:model\s+numbers?|model\s+no\.?|models?|numbers?|no\.?|such\s+as|"
+    r"beginning\s+with|including|include|are|is|and|or)\s+",
+    re.IGNORECASE,
+)
+_MONTH_YEAR_RE = re.compile(
+    r"^(?:january|february|march|april|may|june|july|august|september|october|november|december)\s+\d{1,4}$",
+    re.IGNORECASE,
+)
+_ORDINAL_OR_UNIT_RE = re.compile(
+    r"^(?:\d+(?:st|nd|rd|th)|\d+(?:w|watts?|v|volts?|hz|in|inch|inches|lbs?)|0+)$",
+    re.IGNORECASE,
+)
+_STOP_WORDS_IN_MODEL = {
+    "with", "sold", "manufactured", "having", "which", "between",
+    "individually", "position", "wall", "mounts", "coffee", "coffeemaker",
+    "microwave", "dryer", "model", "models", "number", "numbers", "rated",
+}
+
+
+def _clean_model_token(raw_token: str) -> str | None:
+    """Clean and validate a candidate model token without inventing values."""
+    if not raw_token:
+        return None
+
+    token = raw_token.strip("(),;:. \"'")
+    # Iteratively strip prose prefixes such as 'number ' or 'such as '
+    for _ in range(3):
+        stripped = _NOISE_MODEL_PREFIXES.sub("", token).strip("(),;:. \"'")
+        if stripped == token:
+            break
+        token = stripped
+
+    if not token or len(token) < 2 or len(token) > 30:
+        return None
+    if _MONTH_YEAR_RE.match(token) or _ORDINAL_OR_UNIT_RE.match(token):
+        return None
+    if token.lower().startswith("http"):
+        return None
+    if not any(c.isdigit() for c in token):
+        return None
+
+    # Reject multi-word prose fragments while keeping compact spaced codes (e.g. 'SR 17')
+    words = token.split()
+    if len(words) > 2:
+        return None
+    if any(w.lower() in _STOP_WORDS_IN_MODEL for w in words):
+        return None
+    if len(words) == 2 and not (len(words[0]) <= 4 and words[0].isalpha() and any(c.isdigit() for c in words[1])):
+        return None
+
+    return token
+
+
+def is_official_cpsc_url(url: str | None) -> bool:
+    """Return True if the URL uses HTTPS/HTTP and points to an official CPSC domain."""
+    if not url or not isinstance(url, str):
+        return False
+    parsed = urlparse(url.strip())
+    if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+        return False
+    host = parsed.netloc.lower().split(":")[0]
+    return (
+        host == "cpsc.gov"
+        or host.endswith(".cpsc.gov")
+        or host == "saferproducts.gov"
+        or host.endswith(".saferproducts.gov")
+    )
+
+
 def extract_models_from_text(text: str) -> list[str]:
     """Extract candidate model numbers mentioned in descriptions or text blocks."""
     if not text:
         return []
 
     models = set()
-    # Pattern for explicit model listings: model(s) [include/are/:] WA70, WA80, RF28...
-    match = re.search(
-        r"(?i)\bmodels?(?:\s+(?:include|including|are|numbers?|no\.?|codes?))?[\s:=#]+([A-Za-z0-9\-_/,\s]{3,120})",
-        text,
+    # Pattern for explicit model listings: model(s) [series/include/are/:] WA70, WA80, RF28...
+    pattern = re.compile(
+        r"(?i)\bmodels?(?:\s+(?:series|include|including|are|numbers?|no\.?|codes?))?[\s:=#]+([A-Za-z0-9\-_/,\s]{2,160})"
     )
-    if match:
+    for match in pattern.finditer(text):
         raw_segment = match.group(1)
         # Stop at words like 'with', 'sold', 'manufactured', 'having', 'which'
-        stop_match = re.split(r"(?i)\b(?:with|sold|manufactured|having|which|and\s+were|between)\b", raw_segment)
+        stop_match = re.split(
+            r"(?i)\b(?:with|sold|manufactured|having|which|and\s+were|between|from|through)\b",
+            raw_segment,
+        )
         segment = stop_match[0] if stop_match else raw_segment
 
-        # Split on commas, 'and', 'or', semicolons, whitespace
+        # Split on commas, 'and', 'or', semicolons
         parts = re.split(r"[\t\n,;/]+|\band\b|\bor\b", segment)
         for p in parts:
             p_clean = p.strip().strip(".")
-            # Filter out non-model words
-            words = p_clean.split()
-            for token in words:
-                token_clean = token.strip("(),;:. ")
-                if (
-                    2 <= len(token_clean) <= 30
-                    and any(c.isdigit() for c in token_clean)
-                    and not token_clean.lower().startswith("http")
-                ):
-                    models.add(token_clean)
-        # Fallback: find model numbers anywhere in the text.
-        # Requires letters before digits to avoid extracting serial numbers.
-        fallback_models =  re.findall(
-            r"(?i)\b[A-Z]{1,5}\d[A-Z0-9]*(?:[-/][A-Z0-9]+)*\b",
-            text,
-        )
-        for model in fallback_models:
-            models.add(model.strip(".,;:"))
+            if not p_clean:
+                continue
+            for token in p_clean.split():
+                cleaned = _clean_model_token(token)
+                if cleaned:
+                    models.add(cleaned)
+
+    # Fallback: find alphanumeric model numbers anywhere in the text.
+    # Requires letters before digits to avoid extracting serial numbers or years.
+    fallback_models = re.findall(
+        r"(?i)\b[A-Z]{1,5}\d[A-Z0-9]*(?:[-/][A-Z0-9]+)*\b",
+        text,
+    )
+    for model in fallback_models:
+        cleaned = _clean_model_token(model)
+        if cleaned and not _ORDINAL_OR_UNIT_RE.match(cleaned):
+            models.add(cleaned)
+
     return sorted(models)
 
 
@@ -135,7 +209,10 @@ def normalize_cpsc_record(raw: dict[str, Any]) -> dict[str, Any]:
             if candidate_mfr.lower() not in {"cpsc", "recall", "recalls", "the", "consumer", "various", "major", "safety"}:
                 manufacturer = candidate_mfr
 
-
+    if manufacturer:
+        manufacturer = re.sub(r"\s+", " ", manufacturer).strip()
+        if "(" in manufacturer and ")" not in manufacturer:
+            manufacturer = manufacturer.split("(", 1)[0].strip(" ,;-")
 
     # 4. Model Numbers
     models = set()
@@ -144,9 +221,9 @@ def normalize_cpsc_record(raw: dict[str, Any]) -> dict[str, Any]:
             m_str = str(prod.get("Model")).strip()
             if m_str:
                 for sub_m in re.split(r"[,;]+", m_str):
-                    sub_m = sub_m.strip()
-                    if len(sub_m) >= 2:
-                        models.add(sub_m)
+                    cleaned = _clean_model_token(sub_m)
+                    if cleaned:
+                        models.add(cleaned)
 
     description = raw.get("Description") or ""
     inferred_models = extract_models_from_text(description)
@@ -157,7 +234,12 @@ def normalize_cpsc_record(raw: dict[str, Any]) -> dict[str, Any]:
     recall_date = None
     if raw_date:
         # Formats usually like "2022-12-22T00:00:00" or "YYYY-MM-DD"
-        recall_date = raw_date.split("T")[0].strip()
+        candidate_date = str(raw_date).split("T")[0].strip()
+        try:
+            datetime.strptime(candidate_date, "%Y-%m-%d")
+            recall_date = candidate_date
+        except ValueError:
+            recall_date = None
 
     # 6. Hazard Description
     hazards_list = raw.get("Hazards") or []
@@ -177,14 +259,13 @@ def normalize_cpsc_record(raw: dict[str, Any]) -> dict[str, Any]:
                 remedy_parts.append(rem.get("Name").strip())
     remedy = " ".join(remedy_parts) if remedy_parts else None
 
-    # 8. Source URL
-    source_url = raw.get("URL") or (
-        f"https://www.cpsc.gov/Recalls/{recall_num}" if recall_num else None
-    )
+    # 8. Source URL — preserve original official URL without fabricating fake URLs
+    raw_url = raw.get("URL")
+    source_url = raw_url.strip() if isinstance(raw_url, str) and raw_url.strip() else None
 
     record = {
         "external_recall_id": external_id,
-        "product_name": product_name,
+        "product_name": re.sub(r"\s+", " ", product_name).strip() if product_name else None,
         "manufacturer": manufacturer,
         "model_numbers": sorted(models),
         "recall_date": recall_date,

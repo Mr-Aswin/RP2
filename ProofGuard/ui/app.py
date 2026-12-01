@@ -1,9 +1,12 @@
 """
 ProofGuard - Streamlit Frontend & Intelligence Dashboard
-Author: Vignesh (Initial Frontend Responsibility) / Integration
+Authors:
+  - Vignesh (Ticket 1 Frontend Foundation)
+  - Aswin / Team Lead (Ticket 2 Recall Matching, Evidence & RAG Integration)
 
-Ticket 1 Deliverable: Document Upload, OCR Processing Preview,
-Product Information Extraction, CPSC Recall Preview, and System Dashboard.
+Displays Dashboard metrics, Document Upload + OCR + Extraction, RapidFuzz Recall
+Matching results, Evidence inspection, FAISS + Ollama AI explanations, and the
+CPSC Recall Intelligence Explorer.
 """
 
 import os
@@ -23,12 +26,17 @@ from app.db.init_db import init_db
 from app.db.database import SessionLocal
 from app.ocr.document_processor import extract_text
 from app.extraction.product_extractor import extract_product_info
+from app.rag.vector_retriever import retrieve_relevant_evidence
+from app.rag.rag_pipeline import generate_rag_response
 from app.services.document_service import (
     save_processed_document,
     get_dashboard_metrics,
     get_recent_documents,
     get_recent_products,
     get_available_recalls,
+    get_recent_recall_matches,
+    get_product_recall_details,
+    run_recall_matching_and_evidence,
 )
 
 # Page Configuration
@@ -102,6 +110,7 @@ def render_sidebar():
         [
             "📊 Dashboard",
             "📄 Document Upload & Extraction",
+            "🛡️ Recall Analysis & AI Assistant",
             "🔍 CPSC Recall Intelligence",
             "ℹ️ Architecture & About",
         ],
@@ -111,24 +120,253 @@ def render_sidebar():
     st.sidebar.subheader("System Status")
     st.sidebar.markdown("🟢 **Database:** SQLite Connected")
     st.sidebar.markdown("🟢 **OCR Engine:** PyMuPDF + Tesseract")
-    st.sidebar.markdown("🟢 **NLP Pipeline:** spaCy `en_core_web_sm`")
-    st.sidebar.markdown("🟢 **Recall Dataset:** 562 CPSC Records")
+    st.sidebar.markdown("🟢 **NLP & Matching:** spaCy + RapidFuzz")
+    st.sidebar.markdown("🟢 **RAG Stack:** FAISS + Ollama (`llama3.2:3b`)")
+    st.sidebar.markdown("🟢 **Recall Dataset:** CPSC Official Records")
 
     st.sidebar.markdown("---")
-    st.sidebar.caption("ProofGuard Academic Project • Ticket 1")
+    st.sidebar.caption("ProofGuard Academic Project • Ticket 2")
     return page
+
+
+def format_match_status(status: str | None) -> str:
+    """Return a clear user-facing label distinguishing potential vs confirmed recalls."""
+    mapping = {
+        "pending_review": "Potential Match (Pending Review)",
+        "confirmed_recall": "Confirmed Recall",
+        "not_recalled": "Reviewed — Not Recalled",
+    }
+    if not status:
+        return "Potential Match (Pending Review)"
+    return mapping.get(status, status.replace("_", " ").title())
+
+
+def render_product_cards(product: dict):
+    """Display extracted product identity attributes."""
+    st.subheader("Extracted Product Identity")
+    c1, c2, c3 = st.columns(3)
+    with c1:
+        st.text_input(
+            "Product Name",
+            value=product.get("product_name") or "Not Detected",
+            disabled=True,
+            key=f"prod_name_{product.get('id', 'preview')}",
+        )
+        st.text_input(
+            "Brand",
+            value=product.get("brand") or "Not Detected",
+            disabled=True,
+            key=f"prod_brand_{product.get('id', 'preview')}",
+        )
+    with c2:
+        st.text_input(
+            "Model Number",
+            value=product.get("model_number") or "Not Detected",
+            disabled=True,
+            key=f"prod_model_{product.get('id', 'preview')}",
+        )
+        st.text_input(
+            "Serial Number",
+            value=product.get("serial_number") or "Not Available",
+            disabled=True,
+            key=f"prod_serial_{product.get('id', 'preview')}",
+        )
+    with c3:
+        st.text_input(
+            "Product Category",
+            value=product.get("product_category") or "Not Available",
+            disabled=True,
+            key=f"prod_cat_{product.get('id', 'preview')}",
+        )
+        st.text_input(
+            "Database Product ID",
+            value=str(product.get("id") or "None"),
+            disabled=True,
+            key=f"prod_id_{product.get('id', 'preview')}",
+        )
+
+
+def render_recall_matches_evidence_and_ai(details: dict, key_prefix: str):
+    """Render recall match results, stored evidence, and FAISS + Ollama AI Q&A."""
+    matches = details.get("matches") or []
+
+    st.markdown("---")
+    st.subheader("🛡️ Recall Match Results")
+    st.info(
+        "**Verification Notice:** A similarity score indicates a **potential match** for human verification, "
+        "not proof that a unit is officially recalled. Always confirm exact model and serial ranges on the official CPSC notice.",
+        icon="ℹ️",
+    )
+
+    if not matches:
+        st.success("No potential CPSC recall matches exceeded the similarity threshold for this product.")
+        return
+
+    match_rows = []
+    for m in matches:
+        score = m.get("similarity_score")
+        score_str = f"{score * 100:.1f}% ({score:.4f})" if score is not None else "—"
+        models_str = ", ".join(m.get("model_numbers") or []) or "—"
+        match_rows.append(
+            {
+                "Match ID": m["match_id"],
+                "Status": format_match_status(m.get("match_status")),
+                "Recall ID": m.get("external_recall_id") or "—",
+                "Recall Product Name": m.get("recall_product_name") or "—",
+                "Manufacturer": m.get("manufacturer") or "—",
+                "Matching Model Numbers": models_str,
+                "Similarity Score": score_str,
+                "Recall Date": m.get("recall_date") or "—",
+                "Source URL": m.get("source_url") or "—",
+            }
+        )
+
+    st.dataframe(pd.DataFrame(match_rows), use_container_width=True, hide_index=True)
+
+    match_options = {
+        f"Match #{m['match_id']} — {m.get('external_recall_id') or m['recall_id']} | {m.get('recall_product_name') or 'Recall'} ({(m.get('similarity_score') or 0) * 100:.1f}%)": m
+        for m in matches
+    }
+    selected_label = st.selectbox(
+        "Select a potential recall match to inspect details, evidence, and AI explanation:",
+        list(match_options.keys()),
+        key=f"{key_prefix}_match_select",
+    )
+    selected_match = match_options[selected_label]
+    selected_match_id = selected_match["match_id"]
+
+    # Detailed Recall Card
+    col_a, col_b = st.columns(2)
+    with col_a:
+        st.markdown(f"**Status:** `{format_match_status(selected_match.get('match_status'))}`")
+        st.markdown(f"**Recall Product:** {selected_match.get('recall_product_name') or 'N/A'}")
+        st.markdown(f"**Manufacturer:** {selected_match.get('manufacturer') or 'N/A'}")
+        st.markdown(
+            f"**Model Numbers Listed:** {', '.join(selected_match.get('model_numbers') or []) or 'None listed'}"
+        )
+    with col_b:
+        score_val = selected_match.get("similarity_score")
+        st.markdown(
+            f"**Similarity Score (Indicator Only):** `{score_val * 100:.1f}% ({score_val:.4f})`"
+            if score_val is not None
+            else "**Similarity Score:** N/A"
+        )
+        st.markdown(f"**Recall Date:** {selected_match.get('recall_date') or 'N/A'}")
+        src_url = selected_match.get("source_url")
+        if src_url:
+            st.markdown(f"**Official Source URL:** [{src_url}]({src_url})")
+        else:
+            st.markdown("**Official Source URL:** Not available")
+
+    st.markdown("**Hazard Description:**")
+    st.warning(selected_match.get("hazard_description") or "No hazard description recorded.")
+
+    st.markdown("**Corrective Remedy:**")
+    st.success(selected_match.get("remedy") or "No remedy recorded.")
+
+    # E. Evidence Display
+    st.markdown("---")
+    st.subheader("📑 Supporting Evidence")
+    evidence_items = selected_match.get("evidence") or []
+    if evidence_items:
+        for idx, ev in enumerate(evidence_items, start=1):
+            ev_type = ev.get("evidence_type") or "evidence"
+            doc_name = ev.get("document_name")
+            ev_url = ev.get("source_url")
+            header_parts = [f"Evidence #{idx}", f"Type: `{ev_type}`"]
+            if doc_name:
+                header_parts.append(f"Document: `{doc_name}`")
+            st.markdown(" • ".join(header_parts))
+            st.info(ev.get("evidence_text") or "")
+            if ev_url:
+                st.caption(f"Source URL: {ev_url}")
+    else:
+        st.info("No supporting evidence records have been persisted for this match yet.")
+
+    # F. AI Explanation (FAISS + Ollama)
+    st.markdown("---")
+    st.subheader("🤖 Evidence-Based AI Explanation (FAISS + Ollama)")
+    st.caption(
+        "Answers are grounded strictly in retrieved product and CPSC recall evidence using "
+        "`all-MiniLM-L6-v2` + FAISS and `llama3.2:3b`."
+    )
+
+    question = st.text_input(
+        "Ask a question about this product and potential recall:",
+        value="What is the safety hazard, recommended remedy, and how does the evidence relate to this product?",
+        key=f"{key_prefix}_rag_query_{selected_match_id}",
+    )
+
+    if st.button("Ask ProofGuard AI", type="primary", key=f"{key_prefix}_rag_btn_{selected_match_id}"):
+        if not question or not question.strip():
+            st.warning("Please enter a question.")
+            return
+
+        db = SessionLocal()
+        try:
+            with st.spinner("Retrieving relevant evidence via FAISS and querying Ollama (llama3.2:3b)..."):
+                rag_result = generate_rag_response(
+                    match_id=selected_match_id,
+                    query=question.strip(),
+                    db=db,
+                    top_k=4,
+                )
+
+            st.markdown("**AI Explanation:**")
+            if "insufficient evidence" in rag_result["answer"].lower():
+                st.warning(rag_result["answer"])
+            else:
+                st.success(rag_result["answer"])
+
+            retrieved = rag_result.get("evidence") or []
+            if retrieved:
+                st.markdown("**Retrieved Evidence Used (FAISS Cosine Similarity):**")
+                for i, ev in enumerate(retrieved, start=1):
+                    sim = ev.get("similarity_score")
+                    sim_text = f"{sim:.4f}" if sim is not None else "N/A"
+                    st.markdown(
+                        f"**{i}. [{ev.get('evidence_type') or 'evidence'}]** "
+                        f"(FAISS similarity: `{sim_text}`)"
+                    )
+                    st.caption(ev.get("text") or "")
+                    if ev.get("source_url"):
+                        st.caption(f"Source: {ev['source_url']}")
+        except Exception as exc:
+            st.error(f"Could not generate AI explanation from Ollama (`llama3.2:3b`): {exc}")
+            try:
+                fallback_docs = retrieve_relevant_evidence(
+                    match_id=selected_match_id,
+                    query=question.strip(),
+                    db=db,
+                    top_k=4,
+                )
+                if fallback_docs:
+                    st.markdown("**Retrieved FAISS Evidence (Ollama unavailable):**")
+                    for i, doc in enumerate(fallback_docs, start=1):
+                        sim = doc.metadata.get("similarity_score")
+                        st.markdown(
+                            f"**{i}. [{doc.metadata.get('evidence_type') or 'evidence'}]** "
+                            f"(FAISS similarity: `{sim:.4f}`)"
+                        )
+                        st.caption(doc.page_content)
+                        if doc.metadata.get("source_url"):
+                            st.caption(f"Source: {doc.metadata['source_url']}")
+            except Exception:
+                pass
+        finally:
+            db.close()
 
 
 def page_dashboard():
     st.markdown('<div class="main-header">🛡️ ProofGuard System Dashboard</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="sub-header">Cross-Document Product Identity & Evidence-Based Recall Intelligence — Ticket 1 Overview</div>',
+        '<div class="sub-header">Cross-Document Product Identity & Evidence-Based Recall Intelligence — Overview</div>',
         unsafe_allow_html=True,
     )
 
     metrics = get_dashboard_metrics()
 
-    col1, col2, col3, col4 = st.columns(4)
+    col1, col2, col3, col4, col5 = st.columns(5)
     with col1:
         st.markdown(
             f"""
@@ -154,7 +392,7 @@ def page_dashboard():
             f"""
             <div class="metric-card">
                 <div class="metric-value">{metrics['products_extracted']}</div>
-                <div class="metric-label">Extracted Products</div>
+                <div class="metric-label">Identified Products</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -163,8 +401,18 @@ def page_dashboard():
         st.markdown(
             f"""
             <div class="metric-card">
+                <div class="metric-value">{metrics.get('recall_matches', 0)}</div>
+                <div class="metric-label">Recall Matches</div>
+            </div>
+            """,
+            unsafe_allow_html=True,
+        )
+    with col5:
+        st.markdown(
+            f"""
+            <div class="metric-card">
                 <div class="metric-value">{metrics['recalls_available']}</div>
-                <div class="metric-label">Available CPSC Recalls</div>
+                <div class="metric-label">CPSC Recalls</div>
             </div>
             """,
             unsafe_allow_html=True,
@@ -172,9 +420,34 @@ def page_dashboard():
 
     st.markdown("<br>", unsafe_allow_html=True)
 
-    tab1, tab2 = st.tabs(["📋 Recent Extracted Products", "📁 Recent Document History"])
+    tab1, tab2, tab3 = st.tabs([
+        "⚠️ Recent Recall Results",
+        "📋 Recent Identified Products",
+        "📁 Recent Document Uploads",
+    ])
 
     with tab1:
+        recent_matches = get_recent_recall_matches(limit=15)
+        if recent_matches:
+            m_data = [
+                {
+                    "Match ID": m["match_id"],
+                    "Status": format_match_status(m.get("match_status")),
+                    "Product": m.get("product_name") or "—",
+                    "Brand": m.get("brand") or "—",
+                    "Model": m.get("model_number") or "—",
+                    "Recall ID": m.get("external_recall_id") or "—",
+                    "Recall Product": m.get("recall_product_name") or "—",
+                    "Similarity": f"{m['similarity_score'] * 100:.1f}%" if m.get("similarity_score") is not None else "—",
+                    "Recall Date": m.get("recall_date") or "—",
+                }
+                for m in recent_matches
+            ]
+            st.dataframe(pd.DataFrame(m_data), use_container_width=True, hide_index=True)
+        else:
+            st.info("No recall matches recorded yet. Upload a document or run Recall Analysis to evaluate products.")
+
+    with tab2:
         products = get_recent_products(limit=15)
         if products:
             p_data = [
@@ -193,7 +466,7 @@ def page_dashboard():
         else:
             st.info("No products extracted yet. Go to **Document Upload & Extraction** to process your first invoice or manual!")
 
-    with tab2:
+    with tab3:
         docs = get_recent_documents(limit=15)
         if docs:
             d_data = [
@@ -214,7 +487,7 @@ def page_dashboard():
 def page_upload_and_extract():
     st.markdown('<div class="main-header">📄 Document Upload & Extraction</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="sub-header">Upload product invoices, user manuals, warranty certificates, or label photos to extract product identity attributes.</div>',
+        '<div class="sub-header">Upload product invoices, user manuals, warranty certificates, or label photos to extract product identity, match CPSC recalls, and inspect AI evidence.</div>',
         unsafe_allow_html=True,
     )
 
@@ -235,7 +508,7 @@ def page_upload_and_extract():
 
         st.markdown("---")
 
-        if st.button("🚀 Process Document (OCR + Extraction)", type="primary", use_container_width=True):
+        if st.button("🚀 Process Document (OCR + Extraction + Recall Check)", type="primary", use_container_width=True):
             # Save uploaded file to a temporary file for PyMuPDF/pytesseract processing
             with tempfile.NamedTemporaryFile(delete=False, suffix=file_ext) as tmp_file:
                 tmp_file.write(uploaded_file.getbuffer())
@@ -253,7 +526,7 @@ def page_upload_and_extract():
                     product = extract_product_info(extracted_text)
 
                 # Persist to database
-                with st.spinner("Saving records to SQLite database..."):
+                with st.spinner("Saving document & product to SQLite database..."):
                     doc, db_product = save_processed_document(
                         file_name=uploaded_file.name,
                         file_path=str(tmp_path),
@@ -262,29 +535,17 @@ def page_upload_and_extract():
                         product_data=product,
                     )
 
-                st.success("✅ Document processed and product information saved successfully!")
+                st.session_state["last_extracted_text"] = extracted_text
+                st.session_state["last_product_dump"] = product.model_dump()
 
-                # Display Results in Clean Cards
-                st.subheader("Extracted Product Identity")
-                c1, c2, c3 = st.columns(3)
-                with c1:
-                    st.text_input("Product Name", value=product.product_name or "Not Detected", disabled=True)
-                    st.text_input("Brand", value=product.brand or "Not Detected", disabled=True)
-                with c2:
-                    st.text_input("Model Number", value=product.model_number or "Not Detected", disabled=True)
-                    st.text_input("Serial Number", value=product.serial_number or "Not Detected", disabled=True)
-                with c3:
-                    st.text_input("Category", value=product.product_category or "Not Detected", disabled=True)
-                    st.text_input("Database Record ID", value=str(db_product.id if db_product else "None"), disabled=True)
+                if db_product is not None:
+                    with st.spinner("Matching product against CPSC recalls and retrieving evidence..."):
+                        run_recall_matching_and_evidence(db_product.id)
+                    st.session_state["active_product_id"] = db_product.id
+                else:
+                    st.session_state.pop("active_product_id", None)
 
-                st.markdown("<br>", unsafe_allow_html=True)
-
-                # Expanders for Raw Text and JSON Details
-                with st.expander("📄 View Extracted Raw Document Text (OCR Preview)"):
-                    st.text_area("Extracted Text", value=extracted_text, height=260, disabled=True)
-
-                with st.expander("🔍 View Structured JSON Data"):
-                    st.json(product.model_dump())
+                st.success("✅ Document processed, product saved, and recall analysis completed!")
 
             except Exception as e:
                 st.error(f"Error processing document: {str(e)}")
@@ -296,6 +557,76 @@ def page_upload_and_extract():
                     except OSError:
                         pass
 
+    active_product_id = st.session_state.get("active_product_id")
+    if active_product_id:
+        details = get_product_recall_details(active_product_id)
+        if details:
+            render_product_cards(details["product"])
+
+            st.markdown("<br>", unsafe_allow_html=True)
+            if st.session_state.get("last_extracted_text"):
+                with st.expander("📄 View Extracted Raw Document Text (OCR Preview)"):
+                    st.text_area(
+                        "Extracted Text",
+                        value=st.session_state["last_extracted_text"],
+                        height=240,
+                        disabled=True,
+                    )
+            if st.session_state.get("last_product_dump"):
+                with st.expander("🔍 View Structured JSON Data"):
+                    st.json(st.session_state["last_product_dump"])
+
+            render_recall_matches_evidence_and_ai(details, key_prefix="upload")
+    elif st.session_state.get("last_product_dump"):
+        render_product_cards(st.session_state["last_product_dump"])
+        st.info("No identifying product attributes were detected in this document to match against recalls.")
+
+
+def page_recall_analysis():
+    st.markdown('<div class="main-header">🛡️ Recall Analysis & AI Assistant</div>', unsafe_allow_html=True)
+    st.markdown(
+        '<div class="sub-header">Inspect identified products, potential CPSC recall matches, supporting evidence, and evidence-grounded AI explanations.</div>',
+        unsafe_allow_html=True,
+    )
+
+    products = get_recent_products(limit=50)
+    if not products:
+        st.info("No identified products in the database yet. Upload a document first on **Document Upload & Extraction**.")
+        return
+
+    product_labels = {
+        f"#{p.id} — {p.brand or 'Unknown Brand'} | {p.product_name or 'Unnamed Product'} | Model: {p.model_number or 'N/A'}": p.id
+        for p in products
+    }
+    labels_list = list(product_labels.keys())
+
+    default_idx = 0
+    active_id = st.session_state.get("active_product_id")
+    if active_id is not None:
+        for idx, lbl in enumerate(labels_list):
+            if product_labels[lbl] == active_id:
+                default_idx = idx
+                break
+
+    selected_label = st.selectbox(
+        "Select an identified product:",
+        labels_list,
+        index=default_idx,
+        key="analysis_product_selector",
+    )
+    selected_product_id = product_labels[selected_label]
+    st.session_state["active_product_id"] = selected_product_id
+
+    if st.button("🔄 Run / Refresh Recall Matching & Evidence Retrieval", key="refresh_match_btn"):
+        with st.spinner("Running RapidFuzz matching and updating evidence..."):
+            run_recall_matching_and_evidence(selected_product_id)
+        st.success("Recall matching and evidence retrieval updated.")
+
+    details = get_product_recall_details(selected_product_id)
+    if details:
+        render_product_cards(details["product"])
+        render_recall_matches_evidence_and_ai(details, key_prefix="analysis")
+
 
 def page_recall_preview():
     st.markdown('<div class="main-header">🔍 CPSC Recall Intelligence Database</div>', unsafe_allow_html=True)
@@ -305,9 +636,8 @@ def page_recall_preview():
     )
 
     st.info(
-        "ℹ️ **Ticket 1 Scope Notice:** Automated Recall Matching (RapidFuzz cross-document matching & Evidence RAG) "
-        "is scheduled for subsequent tickets. This interface provides verified access and search capability into "
-        "the 562 official CPSC appliance and electronics recall records imported into ProofGuard.",
+        "ℹ️ **CPSC Repository:** Search and inspect official CPSC appliance and electronics recall records stored in ProofGuard. "
+        "To match an uploaded product document and query evidence with AI, use **Document Upload & Extraction** or **Recall Analysis & AI Assistant**.",
         icon="ℹ️",
     )
 
@@ -370,52 +700,44 @@ def page_recall_preview():
 def page_about():
     st.markdown('<div class="main-header">ℹ️ ProofGuard Architecture & Team Allocation</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="sub-header">System Foundation, Original Responsibilities, and Technical Specifications</div>',
+        '<div class="sub-header">End-to-End Architecture, Team Responsibilities, and Technical Specifications</div>',
         unsafe_allow_html=True,
     )
 
     st.markdown(
         """
         ### Project Overview
-        **ProofGuard** is an evidence-based product recall intelligence platform.
-        Ticket 1 establishes the verified data and system foundation, connecting document processing,
-        entity extraction, database storage, and official regulatory recall datasets.
+        **ProofGuard** is an evidence-based product safety recall intelligence platform that extracts product identities
+        from uploaded documents, matches them against official CPSC recall records, retrieves grounded evidence,
+        and generates explanations via FAISS vector search and local Ollama (`llama3.2:3b`).
 
         ### Team Task Allocation & Deliverables
-        | Member | Assigned Responsibility | Deliverable Completed |
+        | Member | Assigned Responsibility | Deliverable |
         |---|---|---|
-        | **Aswin (Lead)** | Architecture, DB Schema, Project Foundation | SQLite schema, SQLAlchemy models, Pydantic schemas, database initialization, document service |
-        | **Abhinav** | PDF Extraction & OCR Fallback | `app/ocr/document_processor.py`, PyMuPDF + Tesseract integration, 11 tests |
-        | **Ashfaq** | CPSC Recall Data Collection | `app/recalls/cpsc_collector.py`, 562 verified records, import pipeline, 6 tests |
-        | **Arun** | Product Information Extraction | `app/extraction/product_extractor.py`, regex + spaCy NER, 54 tests |
-        | **Vignesh** | Streamlit Upload & Dashboard UI | `ui/app.py`, Document upload, OCR preview, Extraction cards, CPSC browser, Metrics dashboard |
+        | **Aswin (Lead)** | Architecture, DB Schema, RAG & Frontend Integration | SQLite schema, `document_service.py`, `evidence_retriever.py`, `vector_retriever.py`, `rag_pipeline.py`, Streamlit Ticket 2 UI |
+        | **Abhinav** | PDF Extraction & OCR Fallback | `app/ocr/document_processor.py`, PyMuPDF + Tesseract + orientation & preprocessing |
+        | **Ashfaq** | CPSC Recall Data Collection & Validation | `app/recalls/cpsc_collector.py`, `import_recalls.py`, official CPSC dataset & URL validation |
+        | **Arun** | Product Extraction & RapidFuzz Matching | `app/extraction/product_extractor.py`, `app/matching/matcher.py` review & testing |
+        | **Vignesh** | Streamlit Upload & Dashboard UI | `ui/app.py` Ticket 1 foundation |
 
-        ### Processing Pipeline
+        ### End-to-End Processing Pipeline
         ```
         User Document (PDF / Image)
                     │
                     ▼
-        [ Document Processor & OCR (Abhinav) ]
-          - Digital PDF text extraction (PyMuPDF)
-          - Scanned fallback to 200 DPI rasterization + Tesseract OCR
+        [ Document Processor & OCR ] ──> PyMuPDF + Tesseract OCR
                     │
                     ▼
-        [ Product Extractor (Arun / Ashfaq) ]
-          - Text normalization & noise cleaning
-          - spaCy NER + Brand Gazetteer (Samsung, LG, Whirlpool, etc.)
-          - Model & Serial regex with disambiguation
-          - Category Classification (Home / Kitchen / Electronics)
+        [ Product Extractor ]        ──> spaCy NER + Regex + Brand Gazetteer
                     │
                     ▼
-        [ SQLite Database Persistence (Aswin) ]
-          - Documents table (extracted text, metadata)
-          - Products table (structured attributes)
+        [ RapidFuzz Matcher ]        ──> Weighted Brand / Model / Name Matching
                     │
                     ▼
-        [ Streamlit Interface (Vignesh) ]
-          - Upload & real-time OCR/Extraction preview
-          - CPSC Recall repository lookup
-          - Operational metrics dashboard
+        [ Evidence + Vector RAG ]    ──> Evidence Table + MiniLM + FAISS + Ollama (llama3.2:3b)
+                    │
+                    ▼
+        [ Streamlit Interface ]      ──> Dashboard, Recall Results, Evidence & AI Q&A
         ```
         """
     )
@@ -427,6 +749,8 @@ def main():
         page_dashboard()
     elif page == "📄 Document Upload & Extraction":
         page_upload_and_extract()
+    elif page == "🛡️ Recall Analysis & AI Assistant":
+        page_recall_analysis()
     elif page == "🔍 CPSC Recall Intelligence":
         page_recall_preview()
     elif page == "ℹ️ Architecture & About":

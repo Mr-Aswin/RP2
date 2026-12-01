@@ -77,15 +77,17 @@ def import_recalls_to_db(
 
     inserted = 0
     updated = 0
+    pending_by_id: dict[str, Recall] = {}
 
     try:
         for raw_item in records:
             # Validate through RecallCreate schema
             validated = RecallCreate(**raw_item)
             data = validated.model_dump()
+            ext_id = data["external_recall_id"]
 
-            existing = session.scalar(
-                select(Recall).where(Recall.external_recall_id == data["external_recall_id"])
+            existing = pending_by_id.get(ext_id) or session.scalar(
+                select(Recall).where(Recall.external_recall_id == ext_id)
             )
 
             if existing:
@@ -96,10 +98,12 @@ def import_recalls_to_db(
                 existing.hazard_description = data.get("hazard_description")
                 existing.remedy = data.get("remedy")
                 existing.source_url = data.get("source_url")
-                updated += 1
+                if ext_id not in pending_by_id:
+                    updated += 1
             else:
                 new_recall = Recall(**data)
                 session.add(new_recall)
+                pending_by_id[ext_id] = new_recall
                 inserted += 1
 
         session.commit()

@@ -9,8 +9,11 @@ from app.services.document_service import (
     get_dashboard_metrics,
     get_recent_documents,
     get_recent_products,
+    get_recent_recall_matches,
+    get_product_recall_details,
+    run_recall_matching_and_evidence,
 )
-from app.db.models import Document, Product
+from app.db.models import Document, Product, Recall
 
 
 def test_save_processed_document_with_product(session):
@@ -56,3 +59,49 @@ def test_save_processed_document_without_product(session):
     assert doc.id is not None
     assert prod is None
     assert doc.product_id is None
+
+
+def test_recall_matching_service_and_details(session):
+    recall = Recall(
+        external_recall_id="CPSC-SVC-001",
+        product_name="Samsung Top-Load Washing Machines",
+        manufacturer="Samsung Electronics America Inc.",
+        model_numbers=["WA50B5100AW/US"],
+        recall_date="2022-12-22",
+        hazard_description="Fire hazard.",
+        remedy="Free software update.",
+        source_url="https://www.cpsc.gov/Recalls/2023/Samsung-Test",
+    )
+    session.add(recall)
+    session.commit()
+
+    doc, prod = save_processed_document(
+        file_name="washer_invoice.pdf",
+        file_path="/tmp/washer_invoice.pdf",
+        document_type=".pdf",
+        extracted_text="Samsung Top-Load Washing Machine Model: WA50B5100AW/US",
+        product_data=ProductCreate(
+            product_name="Samsung Top-Load Washing Machines",
+            brand="Samsung",
+            model_number="WA50B5100AW/US",
+            product_category="Home Appliance",
+        ),
+        session=session,
+    )
+
+    matches = run_recall_matching_and_evidence(prod.id, session=session)
+    assert len(matches) == 1
+    assert matches[0]["match_id"] is not None
+
+    metrics = get_dashboard_metrics(session=session)
+    assert metrics["recall_matches"] == 1
+
+    recent_matches = get_recent_recall_matches(limit=5, session=session)
+    assert len(recent_matches) == 1
+    assert recent_matches[0]["external_recall_id"] == "CPSC-SVC-001"
+
+    details = get_product_recall_details(prod.id, session=session)
+    assert details is not None
+    assert details["product"]["model_number"] == "WA50B5100AW/US"
+    assert len(details["matches"]) == 1
+    assert len(details["matches"][0]["evidence"]) == 2

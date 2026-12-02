@@ -6,8 +6,8 @@ Repository containing research projects and implementations for RP2.
 
 ### 1. ProofGuard (`ProofGuard/`)
 **ProofGuard – Cross-Document Product Identity & Evidence-Based Recall Intelligence**
-- **Status:** Ticket 1 Complete (System Foundation, OCR, Product Extraction, CPSC Recall Intelligence, Streamlit Frontend)
-- **Documentation:** See [`ProofGuard/README.md`](file:///ProofGuard/README.md) and [`ProofGuard/docs/TICKET_1_COMPLETION_REPORT.md`](file:///ProofGuard/docs/TICKET_1_COMPLETION_REPORT.md)
+- **Status:** Ticket 2 Integrated (OCR, Product Extraction, CPSC Recall Validation, RapidFuzz Matching, Evidence Retrieval, FAISS Vector Search, Ollama RAG Pipeline, Streamlit UI — 109 passing tests)
+- **Documentation:** See [`ProofGuard/README.md`](ProofGuard/README.md) and [`ProofGuard/docs/TICKET_1_COMPLETION_REPORT.md`](ProofGuard/docs/TICKET_1_COMPLETION_REPORT.md)
 - **Quickstart:**
   ```bash
   cd ProofGuard

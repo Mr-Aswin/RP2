@@ -1,5 +1,8 @@
 
-import ollama
+try:
+    import ollama
+except ImportError:
+    ollama = None
 
 from app.rag.vector_retriever import retrieve_relevant_evidence
 
@@ -58,6 +61,16 @@ def generate_rag_response(
     context = "\n\n".join(context_parts)
 
     # Generate an answer using the local Ollama model.
+    if ollama is None:
+        return {
+            "answer": (
+                "The local Ollama package is unavailable. "
+                "The recall evidence remains available below."
+            ),
+            "evidence": evidence_sources,
+            "error": "The 'ollama' Python package is not installed.",
+        }
+
     try:
         response = ollama.chat(
             model=MODEL_NAME,

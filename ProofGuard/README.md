@@ -1,6 +1,6 @@
 # ProofGuard — Cross-Document Product Identity & Evidence-Based Recall Intelligence
 
-**Ticket 1 Deliverable:** System Foundation, Document OCR Processing, Canonical Product Information Extraction, Official CPSC Recall Intelligence Dataset, and Initial Streamlit Web Interface.
+**Completed Scope:** System foundation, document OCR processing, canonical product extraction, official CPSC recall intelligence, recall matching, evidence retrieval, local Ollama explanations, and the Streamlit dashboard.
 
 ---
 
@@ -141,7 +141,7 @@ Open your browser at `http://localhost:8501`.
 ### Application Features:
 1. **📊 Dashboard:** High-level metrics for uploaded documents, processed documents, extracted products, and available recall records.
 2. **📄 Document Upload & Extraction:** Drag and drop PDF invoices, user manuals, or PNG/JPG photos. Run OCR and view extracted brand, product name, model number, serial number, and category with automatic SQLite persistence.
-3. **🔍 CPSC Recall Intelligence:** Search and browse through 562 official CPSC product recall records with hazard descriptions and manufacturer remedies.
+3. **🔍 CPSC Recall Intelligence:** Search and browse through the official CPSC records, inspect hazards/remedies, and review potential matches after document processing.
 4. **ℹ️ Architecture & About:** System workflow diagram and team allocation matrix.
 
 ---
@@ -149,7 +149,7 @@ Open your browser at `http://localhost:8501`.
 ## 7. Running the Automated Test Suite
 
 ```bash
-# Run the complete test suite (80 tests)
+# Run the complete test suite
 python -m pytest tests/ -v
 
 # Run specific module tests
@@ -161,25 +161,34 @@ python -m pytest tests/test_schemas.py -v
 python -m pytest tests/test_workflow_e2e.py -v
 ```
 
-All 80 tests execute and pass in approximately 10 seconds.
+All tests in the suite execute and pass.
 
 ---
 
-## 8. Current Capabilities (Ticket 1)
+## 8. Current Capabilities
 
 - **Document Ingestion:** Text-based PDFs (PyMuPDF), scanned image PDFs (200 DPI rasterization + Tesseract), and standalone images (PNG, JPG, JPEG).
 - **Product Entity Extraction:** Deterministic and explainable extraction of Brand, Model Number, Serial Number, Product Name, and Category (`Home Appliance`, `Kitchen Appliance`, `Electronics`).
 - **Official CPSC Recall Intelligence:** 562 real recall records collected from the official CPSC SaferProducts.gov public API, cleaned, normalized, de-duplicated, and stored in JSON, CSV, and SQLite.
 - **Relational Persistence:** SQLite database with SQLAlchemy 2.0 ORM models for Products, Documents, Recalls, Matches, and Evidence.
 - **Interactive UI:** Streamlit interface for upload, real-time OCR inspection, attribute visualization, recall searching, and metrics monitoring.
+- **Potential Recall Matching:** RapidFuzz-based comparison of brand, model number, and product name. A similarity score is evidence ranking, not a probability or confirmation of recall involvement.
+- **Evidence RAG:** Recall and extracted-document evidence is persisted and can be retrieved through FAISS for a local Ollama explanation.
+- **Report Download:** The UI provides a text evidence report that explicitly labels all matches as potential matches.
+
+### Recall-Matching Interpretation
+- **Brand and model:** The current engine prioritizes brand and model identity before product-name similarity.
+- **Potential match:** The match is listed for human review when it passes the established brand/model/name gates.
+- **No match:** No result passed the searched CPSC dataset's matching gates.
+- **Insufficient information:** Brand or model data is missing or ambiguous.
+- **Similarity score:** A ranking metric only. It is not a recall probability or confirmed safety determination.
 
 ---
 
-## 9. Known Limitations & Intentionally Postponed Features
+## 9. Known Limitations
 
-The following items are **strictly out of scope for Ticket 1** and are intentionally postponed to subsequent project phases:
-- **RapidFuzz Cross-Document Matching:** Automated fuzzy comparison between extracted product identity and recall records (Ticket 2).
-- **RAG & Vector Database:** Retrieval-Augmented Generation using FAISS / Chroma and Hugging Face / Ollama embeddings (Ticket 4).
-- **AI Safety Assessments & LLM Summaries:** Generative hazard summaries and confidence scorings (Ticket 4).
-- **FastAPI Production Backend:** External REST API endpoints (Ticket 3).
-- **Final Report Generation & Export:** PDF risk intelligence report generation (Ticket 5).
+- **Potential matches only:** Matching never confirms recall involvement and is not a safety probability.
+- **Recall coverage:** The dataset is limited to CPSC records collected by ProofGuard; it is not worldwide recall coverage.
+- **Model coverage:** 361 of the 562 JSON recall records have no model numbers, so matching those records may rely more heavily on brand and product-name evidence.
+- **FastAPI backend:** The project currently has no implemented FastAPI routes.
+- **PDF report export:** The report is available as a downloadable text report; PDF report generation is not implemented.

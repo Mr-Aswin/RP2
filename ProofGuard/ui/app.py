@@ -30,6 +30,10 @@ from app.services.document_service import (
     get_recent_products,
     get_available_recalls,
 )
+from app.matching.matcher import match_product_to_recalls
+from app.db.models import ProductRecallMatch
+from app.rag.evidence_retriever import retrieve_and_save_evidence
+from app.rag.rag_pipeline import generate_rag_response
 
 # Page Configuration
 st.set_page_config(
@@ -264,6 +268,11 @@ def page_upload_and_extract():
 
                 st.success("✅ Document processed and product information saved successfully!")
 
+                matches = []
+                if db_product:
+                    with st.spinner("Searching available CPSC recall records..."):
+                        matches = match_product_to_recalls(db_product)
+
                 # Display Results in Clean Cards
                 st.subheader("Extracted Product Identity")
                 c1, c2, c3 = st.columns(3)
@@ -285,6 +294,119 @@ def page_upload_and_extract():
 
                 with st.expander("🔍 View Structured JSON Data"):
                     st.json(product.model_dump())
+
+                st.markdown("---")
+                st.subheader("Potential Recall Matches")
+                st.caption(
+                    "Potential matches indicate similarity with records in the searched CPSC dataset; "
+                    "they do not confirm that this product is recalled."
+                )
+
+                if not (product.brand and product.model_number):
+                    st.warning(
+                        "Insufficient product information: a brand and model number are recommended "
+                        "before interpreting recall matches."
+                    )
+                elif not matches:
+                    st.success("No potential recall matches found in the searched CPSC dataset.")
+                else:
+                    with st.spinner("Collecting supporting evidence..."):
+                        for match in matches:
+                            with SessionLocal() as db:
+                                db_match = (
+                                    db.query(ProductRecallMatch)
+                                    .filter_by(
+                                        product_id=db_product.id,
+                                        recall_id=match["recall_id"],
+                                    )
+                                    .first()
+                                )
+                                if db_match:
+                                    retrieve_and_save_evidence(db_match.id, db)
+
+                    for match in matches:
+                        score = float(match["similarity_score"])
+                        st.markdown(
+                            f"**Potential match — similarity {score:.1%}** "
+                            f"`{match['match_status']}`"
+                        )
+                        c1, c2 = st.columns(2)
+                        with c1:
+                            st.write(f"**Recall:** {match['product_name'] or 'Not provided'}")
+                            st.write(f"**Manufacturer:** {match['manufacturer'] or 'Not provided'}")
+                            st.write(
+                                "**Affected models:** "
+                                + (", ".join(match["model_numbers"]) if match["model_numbers"] else "Not listed")
+                            )
+                        with c2:
+                            source_url = match["source_url"]
+                            if source_url:
+                                st.markdown(f"**Original CPSC source:** [{source_url}]({source_url})")
+                            else:
+                                st.write("**Original CPSC source:** Not provided")
+
+                        db_recall = next(
+                            (
+                                r for r in get_available_recalls(limit=562)
+                                if r.id == match["recall_id"]
+                            ),
+                            None,
+                        )
+                        if db_recall:
+                            st.write(f"**Hazard:** {db_recall.hazard_description or 'Not provided'}")
+                            st.write(f"**Remedy:** {db_recall.remedy or 'Not provided'}")
+
+                        with st.expander("AI explanation"):
+                            with SessionLocal() as db:
+                                db_match = (
+                                    db.query(ProductRecallMatch)
+                                    .filter_by(
+                                        product_id=db_product.id,
+                                        recall_id=match["recall_id"],
+                                    )
+                                    .first()
+                                )
+                                if db_match:
+                                    rag_result = generate_rag_response(
+                                        match_id=db_match.id,
+                                        query=(
+                                            "Summarize the verified recall evidence, hazard, remedy, "
+                                            "and whether the extracted product identity is enough to confirm a match."
+                                        ),
+                                        db=db,
+                                    )
+                                    st.write(rag_result["answer"])
+                                    for evidence in rag_result["evidence"]:
+                                        if evidence["source_url"]:
+                                            st.caption(
+                                                f"Evidence source: {evidence['source_url']} "
+                                                f"(evidence similarity {evidence['similarity_score']:.3f})"
+                                            )
+
+                    report_lines = [
+                        "ProofGuard Potential Recall Match Report",
+                        "Status: Potential matches only; not confirmed recalls.",
+                        "",
+                        f"Product: {product.product_name or 'Not detected'}",
+                        f"Brand: {product.brand or 'Not detected'}",
+                        f"Model: {product.model_number or 'Not detected'}",
+                        f"Serial: {product.serial_number or 'Not detected'}",
+                        "",
+                        "Potential matches:",
+                    ]
+                    for match in matches:
+                        report_lines.extend([
+                            f"- Recall {match['recall_id']}: {match['product_name'] or 'Not provided'}",
+                            f"  Manufacturer: {match['manufacturer'] or 'Not provided'}",
+                            f"  Similarity: {float(match['similarity_score']):.4f}",
+                            f"  Source: {match['source_url'] or 'Not provided'}",
+                        ])
+                    st.download_button(
+                        "Download evidence report",
+                        data="\n".join(report_lines),
+                        file_name="proofguard_recall_report.txt",
+                        mime="text/plain",
+                    )
 
             except Exception as e:
                 st.error(f"Error processing document: {str(e)}")

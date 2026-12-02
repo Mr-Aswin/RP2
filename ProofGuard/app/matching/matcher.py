@@ -1,3 +1,5 @@
+import re
+
 from rapidfuzz import fuzz
 from app.db.database import SessionLocal
 from app.db.models import Product, Recall, ProductRecallMatch
@@ -8,6 +10,12 @@ def normalize_text(value):
     if not value:
         return ""
     return str(value).strip().lower()
+
+def normalize_model_number(value):
+    """Normalize separators and case for model-number matching only."""
+    if not value:
+        return ""
+    return re.sub(r"[^a-z0-9]", "", str(value).lower())
 
 def compare_text(value1,value2):
     # calculate similarity btween 2 text values
@@ -26,12 +34,12 @@ def compare_text(value1,value2):
 
 def compare_model_numbers(product_model, recall_models):
     # Compare a product model against recall model numbers
-    product_model = normalize_text(product_model)
+    product_model = normalize_model_number(product_model)
     if not product_model or not recall_models:
         return 0
     best_score = 0
     for recall_model in recall_models:
-        recall_model = normalize_text(recall_model)
+        recall_model = normalize_model_number(recall_model)
         if not recall_model:
             continue
         if product_model == recall_model:

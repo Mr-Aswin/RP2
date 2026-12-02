@@ -698,9 +698,9 @@ def page_recall_preview():
 
 
 def page_about():
-    st.markdown('<div class="main-header">ℹ️ ProofGuard Architecture & Team Allocation</div>', unsafe_allow_html=True)
+    st.markdown('<div class="main-header">ℹ️ ProofGuard Architecture & About</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="sub-header">End-to-End Architecture, Team Responsibilities, and Technical Specifications</div>',
+        '<div class="sub-header">End-to-End Architecture and Technical Specifications</div>',
         unsafe_allow_html=True,
     )
 
@@ -710,15 +710,6 @@ def page_about():
         **ProofGuard** is an evidence-based product safety recall intelligence platform that extracts product identities
         from uploaded documents, matches them against official CPSC recall records, retrieves grounded evidence,
         and generates explanations via FAISS vector search and local Ollama (`llama3.2:3b`).
-
-        ### Team Task Allocation & Deliverables
-        | Member | Assigned Responsibility | Deliverable |
-        |---|---|---|
-        | **Aswin (Lead)** | Architecture, DB Schema, RAG & Frontend Integration | SQLite schema, `document_service.py`, `evidence_retriever.py`, `vector_retriever.py`, `rag_pipeline.py`, Streamlit Ticket 2 UI |
-        | **Abhinav** | PDF Extraction & OCR Fallback | `app/ocr/document_processor.py`, PyMuPDF + Tesseract + orientation & preprocessing |
-        | **Ashfaq** | CPSC Recall Data Collection & Validation | `app/recalls/cpsc_collector.py`, `import_recalls.py`, official CPSC dataset & URL validation |
-        | **Arun** | Product Extraction & RapidFuzz Matching | `app/extraction/product_extractor.py`, `app/matching/matcher.py` review & testing |
-        | **Vignesh** | Streamlit Upload & Dashboard UI | `ui/app.py` Ticket 1 foundation |
 
         ### End-to-End Processing Pipeline
         ```

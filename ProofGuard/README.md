@@ -8,6 +8,8 @@
 
 **ProofGuard** is an evidence-based product safety intelligence platform that identifies consumer products from heterogeneous documents (purchase invoices, user manuals, warranty cards, label photos) and checks them against official US Consumer Product Safety Commission (CPSC) recall records.
 
+For the full implementation walkthrough, architecture, safety limitations, test coverage, and remaining work, see the [Complete Project Guide](docs/PROJECT_COMPLETE_GUIDE.md).
+
 ### End-to-End Processing Workflow
 1. **Document Upload:** User uploads a PDF or image (`PNG`, `JPG`, `JPEG`) via the Streamlit UI.
 2. **OCR & Text Extraction:** PyMuPDF extracts native PDF text; scanned PDF pages and images fall back to preprocessed, orientation-corrected Tesseract OCR.
@@ -75,7 +77,7 @@ ProofGuard/
 │   ├── manuals/                    # Sample washing machine manuals
 │   └── recalls/                    # 562 verified CPSC recall records (JSON, CSV, metadata)
 ├── docs/                           # Team contribution documentation & Ticket 1 report
-├── tests/                          # Pytest test suite (109 tests)
+├── tests/                          # Pytest test suite (110 tests)
 ├── ui/
 │   └── app.py                      # Multi-page Streamlit application
 ├── app.py                          # Top-level Streamlit launcher
@@ -151,7 +153,7 @@ Open `http://localhost:8501` in your browser. Views included:
 
 ## 7. Automated Test Suite
 
-Run all 109 tests from `ProofGuard/`:
+Run all 110 tests from `ProofGuard/`:
 ```bash
 python -m pytest tests/ -v
 ```
@@ -170,6 +172,9 @@ python -m pytest tests/ -v
 | `tests/test_evidence_retriever.py` | 1 | Evidence extraction & duplicate prevention |
 | `tests/test_rag_pipeline.py` | 1 | RAG prompt & evidence response (with `ollama.chat` mocked) |
 | `tests/test_vector_retriever.py` | 1 | `all-MiniLM-L6-v2` + FAISS cosine retrieval |
-| **Total** | **109** | **109 passing** (isolated test DBs; `ollama.chat` mocked where LLM is invoked) |
+| `tests/test_sample_match_scenarios.py` | 1 | Actual CPSC positive sample and synthetic no-match control |
+| **Total** | **110** | **110 passing** (isolated test DBs; `ollama.chat` mocked where LLM is invoked) |
 
 > **Note on Live Ollama Verification:** Automated RAG, UI, and E2E tests mock `ollama.chat` so the suite runs deterministically without requiring a running Ollama server. Live `llama3.2:3b` generation requires the Ollama daemon running locally on `http://localhost:11434`.
+
+Manual positive and negative PDF fixtures are in [`data/test_documents/`](data/test_documents/). See its README for the official CPSC source and interpretation notes.

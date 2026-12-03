@@ -40,7 +40,7 @@ def test_streamlit_ui_dashboard_and_recall_analysis(tmp_path, monkeypatch):
             external_recall_id="CPSC-UI-23080",
             product_name="Samsung Top-Load Washing Machines",
             manufacturer="Samsung Electronics America Inc.",
-            model_numbers=["WA50B5100AW/US"],
+            model_numbers=[],
             recall_date="2022-12-22",
             hazard_description="Short circuit and overheat fire hazard.",
             remedy="Install free software update.",
@@ -102,6 +102,8 @@ def test_streamlit_ui_dashboard_and_recall_analysis(tmp_path, monkeypatch):
     assert "Supporting Evidence" in analysis_subheaders
     assert "Potential Match (Pending Review)" in analysis_md
     assert "Evidence #1" in analysis_md
+    warning_text = "\n".join(w.value for w in at.warning)
+    assert "no affected model numbers" in warning_text.lower()
 
     # Trigger AI Explanation button
     ask_buttons = [b for b in at.button if "Ask ProofGuard AI" in b.label]

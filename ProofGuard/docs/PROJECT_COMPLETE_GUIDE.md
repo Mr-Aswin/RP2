@@ -77,7 +77,9 @@ The matching engine compares extracted identity information with stored CPSC rec
 
 ### Step 6: Review details and evidence
 
-The interface presents available recall information, including recall ID, product, manufacturer, affected models, recall date, hazard, remedy, and original source URL. Evidence can include relevant text from the uploaded product document and text assembled from the recall entry.
+The interface presents available recall information, including recall ID, product, manufacturer, affected models, recall date, hazard, remedy, and original source URL. The URL is preserved from the CPSC recall record through collection/import and displayed with the matched recall; Ollama does not invent or select that URL. Evidence can include relevant text from the uploaded product document and text assembled from the recall entry.
+
+Some local recall entries have no model numbers. In that case the matcher cannot check the product's model against that recall's affected models; it may surface a candidate based more heavily on brand and product-name similarity. The UI now displays a warning in this situation. Always verify exact model and serial ranges in the linked CPSC notice.
 
 ### Step 7: Ask an evidence-based question
 
@@ -147,6 +149,10 @@ SQLite (proofguard.db)
 - `app/rag/rag_pipeline.py` supplies retrieved evidence to Ollama model `llama3.2:3b` with instructions to avoid unsupported claims.
 - FAISS retrieval is an evidence-ranking step; it does not verify that OCR or the source record is correct.
 
+### Why Ollama?
+
+Ollama runs the selected language model locally. ProofGuard uses it for the natural-language explanation/Q&A step after FAISS has retrieved supporting evidence. RapidFuzz performs product-to-recall matching; the recall database supplies the source URL; Ollama does neither of those jobs. Local inference avoids sending uploaded document text to a hosted LLM API and can work offline after the model is downloaded. The Ollama Python package and service are optional for starting the app, but are required for live AI explanations. Generated answers can still be incomplete or incorrect, so users should consult the displayed evidence and original source.
+
 ### Frontend
 
 The Streamlit interface provides:
@@ -187,7 +193,7 @@ The current candidate gates include:
 
 - Brand similarity must reach **85/100**.
 - If both the extracted product and the recall have model numbers, model similarity must reach **80/100**.
-- When one side lacks usable model data, a candidate can pass through the product-name condition if name similarity reaches **90/100**.
+- When one side lacks usable model data, a candidate can pass through the product-name condition if name similarity reaches **90/100**. This can produce false positives for similar products from the same brand.
 
 Passing these gates means “show this for review,” not “the product is recalled.” Thresholds and matching performance should be evaluated against a labelled set before making stronger claims about accuracy.
 
@@ -262,7 +268,9 @@ The documented current suite contains **110 tests** across:
 
 RAG tests mock the Ollama response, so passing tests do not by themselves prove live LLM output quality. OCR tests use sample/synthetic materials, and database tests use isolated test databases. The positive and negative manual PDF fixtures are in [`data/test_documents/`](../data/test_documents/); the positive fixture uses model/serial details from the [official CPSC recall notice](https://www.cpsc.gov/Recalls/2023/Samsung-Recalls-Top-Load-Washing-Machines-Due-to-Fire-Hazard-Software-Repair-Available). The no-match case is synthetic and means no match in this specific dataset, not evidence that a real product is safe.
 
-An earlier full run after Ticket 2 integration reported **109 passed**. The newly added fixture test verifies both sample cases, and targeted RAG/UI tests also passed after making Ollama optional at application startup. The later About-page content removal was syntax-checked.
+When the positive fixture is processed against the current local dataset, it can also surface the 2017 Samsung top-load-washer entry `CPSC-17028`. The record has no model numbers, so the matcher cannot use an affected-model comparison to reject it. This illustrates why potential matches and AI explanations require human verification against the source notice.
+
+The most recent full suite run reported **110 passed**. The fixture test verifies both the CPSC-backed potential match and the synthetic no-match control. RAG tests mock Ollama; live AI output requires a separate runtime check.
 
 Known warning: test runs report SQLAlchemy deprecation warnings for `datetime.utcnow()` defaults. They did not cause test failures in the recorded runs.
 
@@ -275,6 +283,8 @@ Known warning: test runs report SQLAlchemy deprecation warnings for `datetime.ut
 - Tesseract OCR for scanned documents and image OCR.
 - spaCy English model for full NER extraction; the extractor has a blank-model fallback.
 - Ollama and `llama3.2:3b` for live AI explanations. The UI can start without the Ollama Python package, but AI explanation will not be available.
+
+Install the Ollama Python package into the same environment used to launch Streamlit, download the model with `ollama pull llama3.2:3b`, and ensure the Ollama service is running to enable live AI explanations. Restart Streamlit after installing or changing dependencies.
 
 ### Setup
 

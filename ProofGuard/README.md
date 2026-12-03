@@ -18,7 +18,7 @@ For the full implementation walkthrough, architecture, safety limitations, test 
 5. **RapidFuzz Product–Recall Matching:** Weighted brand, model number, and product name similarity checks identify potential recall matches while rejecting incompatible model numbers and preventing duplicates.
 6. **Evidence Retrieval:** Relevant product-document passages and recall hazard/remedy details are persisted to the `evidence` table.
 7. **FAISS Vector Search:** Evidence passages and user queries are embedded with `sentence-transformers/all-MiniLM-L6-v2` (384-dim) and ranked via cosine similarity (`faiss.IndexFlatIP`).
-8. **Evidence-Grounded AI Explanation (Ollama):** `llama3.2:3b` generates explanations strictly from retrieved evidence (or returns an insufficient-evidence message when no evidence exists).
+8. **Evidence-Grounded AI Explanation (Ollama):** FAISS retrieves relevant evidence and local `llama3.2:3b` drafts an explanation from it. The answer can be incomplete or wrong and must be checked against its sources.
 9. **Streamlit Dashboard & Recall Analysis UI:** Displays metrics, extracted product attributes, potential recall match indicators, supporting evidence, official CPSC source URLs, and interactive AI Q&A.
 
 ---
@@ -39,6 +39,7 @@ For the full implementation walkthrough, architecture, safety limitations, test 
   - `evidence_retriever.py`: Extracts matching product-document passages and recall details into `Evidence` without duplicates.
   - `vector_retriever.py`: Embeds stored evidence with `all-MiniLM-L6-v2` and performs FAISS `IndexFlatIP` cosine search returning LangChain `Document` objects.
   - `rag_pipeline.py`: Formats evidence context, queries local Ollama (`llama3.2:3b`), and returns `"Insufficient evidence is available to answer this question."` when no evidence is found.
+  - Ollama is used to draft natural-language explanations from retrieved evidence. It does not collect recalls, choose the official source URL, or confirm that a product is recalled. Running it locally avoids sending document text to a hosted LLM API; the Ollama package, local service, and model are needed only for live AI answers.
 - **Frontend & Service Integration (`app/services/document_service.py`, `ui/app.py`):**
   - Extended dashboard metrics (`recall_matches`), recent recall results table, and product-recall-evidence detail loaders.
   - Integrated upload-to-match-to-evidence pipeline, dedicated **Recall Analysis & AI Assistant** page, explicit `Potential Match (Pending Review)` vs. `Confirmed Recall` labeling, evidence inspection, and AI Q&A with graceful fallback when local Ollama is offline.
@@ -75,7 +76,8 @@ ProofGuard/
 ├── data/
 │   ├── invoices/                   # Sample synthetic invoice PDF
 │   ├── manuals/                    # Sample washing machine manuals
-│   └── recalls/                    # 562 verified CPSC recall records (JSON, CSV, metadata)
+│   ├── recalls/                    # 562 CPSC recall records (JSON, CSV, metadata)
+│   └── test_documents/             # Synthetic positive and negative matching PDFs
 ├── docs/                           # Team contribution documentation & Ticket 1 report
 ├── tests/                          # Pytest test suite (110 tests)
 ├── ui/
@@ -145,7 +147,7 @@ streamlit run ui/app.py
 Open `http://localhost:8501` in your browser. Views included:
 1. **Dashboard:** Metrics for uploaded documents, processed documents, identified products, recall matches, and CPSC recalls, plus recent results tables.
 2. **Document Upload & Extraction:** Upload PDF/PNG/JPG/JPEG files to run OCR, extract product identity, match recalls, persist evidence, and inspect AI explanations.
-3. **Recall Analysis & AI Assistant:** Select any identified product, refresh RapidFuzz matching, review potential recall details & supporting evidence, and ask questions via FAISS + Ollama.
+3. **Recall Analysis & AI Assistant:** Select any identified product, refresh RapidFuzz matching, review potential recall details & supporting evidence, and ask questions via FAISS + optional local Ollama.
 4. **CPSC Recall Intelligence:** Search and inspect the stored CPSC recall repository.
 5. **Architecture & About:** End-to-end pipeline overview and team matrix.
 
@@ -178,3 +180,7 @@ python -m pytest tests/ -v
 > **Note on Live Ollama Verification:** Automated RAG, UI, and E2E tests mock `ollama.chat` so the suite runs deterministically without requiring a running Ollama server. Live `llama3.2:3b` generation requires the Ollama daemon running locally on `http://localhost:11434`.
 
 Manual positive and negative PDF fixtures are in [`data/test_documents/`](data/test_documents/). See its README for the official CPSC source and interpretation notes.
+
+### Recall source links and incomplete models
+
+The recall collector preserves the source URL provided with a CPSC record. The importer stores it in SQLite, the matcher returns it with the candidate, and the UI displays it. The URL is sourced from the recall record, not generated by Ollama. Some imported records have no model numbers; the UI warns when this is true because a candidate may then rely on brand/product-name similarity and may be a false positive. Verify the exact model and serial range in the CPSC notice.

@@ -77,6 +77,37 @@ def save_processed_document(
             session.close()
 
 
+def save_manual_product(
+    product_data: ProductCreate,
+    session: Session | None = None,
+) -> Product:
+    """Persist product details entered manually, without creating a document record."""
+    data = {
+        key: value.strip() if isinstance(value, str) and value.strip() else None
+        for key, value in product_data.model_dump().items()
+    }
+    if not data.get("brand") or not (data.get("product_name") or data.get("model_number")):
+        raise ValueError("Enter a brand and either a product name or model number.")
+
+    should_close = False
+    if session is None:
+        session = SessionLocal()
+        should_close = True
+
+    try:
+        product = Product(**data)
+        session.add(product)
+        session.commit()
+        session.refresh(product)
+        return product
+    except Exception:
+        session.rollback()
+        raise
+    finally:
+        if should_close:
+            session.close()
+
+
 def get_dashboard_metrics(session: Session | None = None) -> dict[str, int]:
     """Retrieve summary counts for documents, processed items, products, and recalls."""
     should_close = False

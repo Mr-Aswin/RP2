@@ -26,10 +26,12 @@ from app.db.init_db import init_db
 from app.db.database import SessionLocal
 from app.ocr.document_processor import extract_text
 from app.extraction.product_extractor import extract_product_info
+from app.schemas import ProductCreate
 from app.rag.vector_retriever import retrieve_relevant_evidence
 from app.rag.rag_pipeline import generate_rag_response
 from app.services.document_service import (
     save_processed_document,
+    save_manual_product,
     get_dashboard_metrics,
     get_recent_documents,
     get_recent_products,
@@ -142,8 +144,8 @@ def format_match_status(status: str | None) -> str:
 
 
 def render_product_cards(product: dict):
-    """Display extracted product identity attributes."""
-    st.subheader("Extracted Product Identity")
+    """Display product identity attributes."""
+    st.subheader("Product Identity")
     c1, c2, c3 = st.columns(3)
     with c1:
         st.text_input(
@@ -473,7 +475,7 @@ def page_dashboard():
             ]
             st.dataframe(pd.DataFrame(p_data), use_container_width=True, hide_index=True)
         else:
-            st.info("No products extracted yet. Go to **Document Upload & Extraction** to process your first invoice or manual!")
+            st.info("No products identified yet. Go to **Document Upload & Extraction** to upload a document or enter product details manually.")
 
     with tab3:
         docs = get_recent_documents(limit=15)
@@ -496,7 +498,7 @@ def page_dashboard():
 def page_upload_and_extract():
     st.markdown('<div class="main-header">📄 Document Upload & Extraction</div>', unsafe_allow_html=True)
     st.markdown(
-        '<div class="sub-header">Upload product invoices, user manuals, warranty certificates, or label photos to extract product identity, match CPSC recalls, and inspect AI evidence.</div>',
+        '<div class="sub-header">Upload a product document or enter its details manually to check for CPSC recalls and inspect supporting evidence.</div>',
         unsafe_allow_html=True,
     )
 
@@ -566,6 +568,48 @@ def page_upload_and_extract():
                     except OSError:
                         pass
 
+    with st.expander("Don't have a document? Enter product details manually"):
+        st.caption("Enter the brand and either the product name or model number to search for potential recalls.")
+        with st.form("manual_product_form"):
+            manual_product_name = st.text_input("Product Name", key="manual_product_name")
+            manual_brand = st.text_input("Brand", key="manual_brand")
+            manual_model_number = st.text_input("Model Number", key="manual_model_number")
+            manual_serial_number = st.text_input("Serial Number (optional)", key="manual_serial_number")
+            manual_product_category = st.text_input("Product Category (optional)", key="manual_product_category")
+            manual_submitted = st.form_submit_button(
+                "Save Product & Check Recalls",
+                type="primary",
+                use_container_width=True,
+            )
+
+        if manual_submitted:
+            manual_product = ProductCreate(
+                product_name=manual_product_name,
+                brand=manual_brand,
+                model_number=manual_model_number,
+                serial_number=manual_serial_number,
+                product_category=manual_product_category,
+            )
+            try:
+                with st.spinner("Saving product details and checking CPSC recalls..."):
+                    db_product = save_manual_product(manual_product)
+                    run_recall_matching_and_evidence(db_product.id)
+                st.session_state["active_product_id"] = db_product.id
+                st.session_state["last_product_dump"] = {
+                    "id": db_product.id,
+                    "product_name": db_product.product_name,
+                    "brand": db_product.brand,
+                    "model_number": db_product.model_number,
+                    "serial_number": db_product.serial_number,
+                    "product_category": db_product.product_category,
+                }
+                st.session_state.pop("last_extracted_text", None)
+                st.success("Product details saved and recall analysis completed.")
+            except ValueError as exc:
+                st.error(str(exc))
+            except Exception as exc:
+                st.error(f"Could not save product details or complete recall analysis: {exc}")
+
     active_product_id = st.session_state.get("active_product_id")
     if active_product_id:
         details = get_product_recall_details(active_product_id)
@@ -600,7 +644,7 @@ def page_recall_analysis():
 
     products = get_recent_products(limit=50)
     if not products:
-        st.info("No identified products in the database yet. Upload a document first on **Document Upload & Extraction**.")
+        st.info("No identified products in the database yet. Upload a document or enter product details on **Document Upload & Extraction**.")
         return
 
     product_labels = {

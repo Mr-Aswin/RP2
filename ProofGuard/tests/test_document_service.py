@@ -12,6 +12,7 @@ from app.services.document_service import (
     get_recent_recall_matches,
     get_product_recall_details,
     run_recall_matching_and_evidence,
+    save_manual_product,
 )
 from app.db.models import Document, Product, Recall
 
@@ -59,6 +60,38 @@ def test_save_processed_document_without_product(session):
     assert doc.id is not None
     assert prod is None
     assert doc.product_id is None
+
+
+def test_save_manual_product_without_creating_document(session):
+    product = save_manual_product(
+        ProductCreate(
+            product_name="Samsung Top-Load Washing Machines",
+            brand=" Samsung ",
+            model_number=" WA50B5100AW/US ",
+            serial_number=" ",
+            product_category="Home Appliance",
+        ),
+        session=session,
+    )
+
+    assert product.id is not None
+    assert product.brand == "Samsung"
+    assert product.model_number == "WA50B5100AW/US"
+    assert product.serial_number is None
+    assert get_recent_documents(session=session) == []
+    assert get_recent_products(session=session) == [product]
+
+
+@pytest.mark.parametrize(
+    "product_data",
+    [
+        ProductCreate(product_name="Washing Machine"),
+        ProductCreate(brand="Samsung"),
+    ],
+)
+def test_save_manual_product_requires_brand_and_name_or_model(product_data, session):
+    with pytest.raises(ValueError, match="brand and either a product name or model number"):
+        save_manual_product(product_data, session=session)
 
 
 def test_recall_matching_service_and_details(session):

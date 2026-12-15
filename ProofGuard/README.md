@@ -1,186 +1,328 @@
-# ProofGuard — Cross-Document Product Identity & Evidence-Based Recall Intelligence
+# ProofGuard
 
-**Current Milestone:** Ticket 2 Integrated — Document OCR, Product Identity Extraction, CPSC Recall Validation, RapidFuzz Matching, Evidence & FAISS Vector Retrieval, Ollama RAG Pipeline, and Streamlit Dashboard.
+**Cross-Document Product Identity and Evidence-Based Recall Intelligence**
 
----
+ProofGuard is a local-first Streamlit application that extracts product information from invoices, manuals, warranty documents, and product-label images, then searches a curated US Consumer Product Safety Commission (CPSC) recall dataset for potential matches.
 
-## 1. Project Overview
+The application combines OCR, NLP, fuzzy matching, SQLite persistence, evidence retrieval, FAISS vector search, and an optional local Ollama language model. It is designed as an evidence-review tool: recall matches require human verification against the official CPSC notice.
 
-**ProofGuard** is an evidence-based product safety intelligence platform that identifies consumer products from heterogeneous documents (purchase invoices, user manuals, warranty cards, label photos) and checks them against official US Consumer Product Safety Commission (CPSC) recall records.
-
-For the full implementation walkthrough, architecture, safety limitations, test coverage, and remaining work, see the [Complete Project Guide](docs/PROJECT_COMPLETE_GUIDE.md).
-
-### End-to-End Processing Workflow
-1. **Document Upload:** User uploads a PDF or image (`PNG`, `JPG`, `JPEG`) via the Streamlit UI.
-2. **OCR & Text Extraction:** PyMuPDF extracts native PDF text; scanned PDF pages and images fall back to preprocessed, orientation-corrected Tesseract OCR.
-3. **Product Identity Extraction:** spaCy NER (`en_core_web_sm`), regex patterns, and a brand gazetteer extract `product_name`, `brand`, `model_number`, `serial_number`, and `product_category`.
-4. **SQLite Persistence:** Documents and products are stored in `proofguard.db` via SQLAlchemy 2.0 ORM.
-5. **RapidFuzz Product–Recall Matching:** Weighted brand, model number, and product name similarity checks identify potential recall matches while rejecting incompatible model numbers and preventing duplicates.
-6. **Evidence Retrieval:** Relevant product-document passages and recall hazard/remedy details are persisted to the `evidence` table.
-7. **FAISS Vector Search:** Evidence passages and user queries are embedded with `sentence-transformers/all-MiniLM-L6-v2` (384-dim) and ranked via cosine similarity (`faiss.IndexFlatIP`).
-8. **Evidence-Grounded AI Explanation (Ollama):** FAISS retrieves relevant evidence and local `llama3.2:3b` drafts an explanation from it. The answer can be incomplete or wrong and must be checked against its sources.
-9. **Streamlit Dashboard & Recall Analysis UI:** Displays metrics, extracted product attributes, potential recall match indicators, supporting evidence, official CPSC source URLs, and interactive AI Q&A.
+**Repository:** [Mr-Aswin/RP2](https://github.com/Mr-Aswin/RP2)<br>
+**Application directory:** `ProofGuard/`<br>
+**User interface:** Streamlit<br>
+**Local database:** SQLite
 
 ---
 
-## 2. What Was Implemented & Updated in Ticket 2
+## Key Capabilities
 
-- **OCR Improvements (`app/ocr/document_processor.py`):** Image grayscale/autocontrast/upscaling preprocessing, Tesseract OSD orientation detection/correction, and expanded OCR edge-case tests (`tests/test_ocr.py`).
-- **Recall Dataset Validation & Importer Hardening (`app/recalls/cpsc_collector.py`, `app/recalls/import_recalls.py`):**
-  - Improved `extract_models_from_text` (`series` keyword support, `re.finditer`, noise/date/unit filtering via `_clean_model_token`) and `normalize_cpsc_record` (manufacturer parenthesis cleanup, `YYYY-MM-DD` date validation, preserving official URLs without fabricating URLs).
-  - Added `is_official_cpsc_url` validation for `cpsc.gov` / `saferproducts.gov` domains.
-  - Added in-batch duplicate protection in `import_recalls_to_db` and validated all 562 records in `data/recalls/cpsc_recalls.json` and `cpsc_recalls.csv` against an isolated test DB (`tests/test_recalls.py`).
-- **RapidFuzz Matching Review & Refinements (`app/matching/matcher.py`):**
-  - Improved `compare_text` for minor brand spelling variations and multi-word brands inside long CPSC manufacturer strings while guarding short (`< 3` char) brand codes against substring false positives.
-  - Improved `compare_model_numbers` to strip legacy `number`/`model` prefixes and tolerate hyphen/space formatting differences.
-  - Updated `match_product_to_recalls` to reject incompatible model numbers (`model_score < 80`) when both product and recall provide model numbers, support optional `db` session injection, and return `match_id` and recall metadata.
-  - Added 12 positive, negative, and DB persistence/deduplication tests (`tests/test_matching.py`).
-- **Evidence Retrieval, FAISS & Ollama RAG (`app/rag/`):**
-  - `evidence_retriever.py`: Extracts matching product-document passages and recall details into `Evidence` without duplicates.
-  - `vector_retriever.py`: Embeds stored evidence with `all-MiniLM-L6-v2` and performs FAISS `IndexFlatIP` cosine search returning LangChain `Document` objects.
-  - `rag_pipeline.py`: Formats evidence context, queries local Ollama (`llama3.2:3b`), and returns `"Insufficient evidence is available to answer this question."` when no evidence is found.
-  - Ollama is used to draft natural-language explanations from retrieved evidence. It does not collect recalls, choose the official source URL, or confirm that a product is recalled. Running it locally avoids sending document text to a hosted LLM API; the Ollama package, local service, and model are needed only for live AI answers.
-- **Frontend & Service Integration (`app/services/document_service.py`, `ui/app.py`):**
-  - Extended dashboard metrics (`recall_matches`), recent recall results table, and product-recall-evidence detail loaders.
-  - Integrated upload-to-match-to-evidence pipeline, dedicated **Recall Analysis & AI Assistant** page, explicit `Potential Match (Pending Review)` vs. `Confirmed Recall` labeling, evidence inspection, and AI Q&A with graceful fallback when local Ollama is offline.
-  - Added Streamlit `AppTest` UI integration tests (`tests/test_ui_integration.py`) and Ticket 2 end-to-end tests (`tests/test_workflow_e2e.py`).
+- Upload PDF, PNG, JPG, or JPEG documents.
+- Extract searchable text with PyMuPDF or scanned/image text with Tesseract OCR.
+- Detect product name, brand, model number, serial number, and category.
+- Match extracted identities against 562 normalized CPSC recall records.
+- Persist documents, products, recalls, evidence, and match results in SQLite.
+- Display `Potential Match (Pending Review)` separately from a confirmed recall workflow status.
+- Retrieve supporting product and recall passages with FAISS semantic search.
+- Generate optional, evidence-grounded explanations using Ollama and `llama3.2:3b`.
+- Search and inspect the locally stored CPSC recall repository.
 
 ---
 
-## 3. Directory Structure
+## Processing Workflow
+
+```text
+PDF / Image
+    |
+    v
+PyMuPDF or Tesseract OCR
+    |
+    v
+spaCy + Regex + Brand Gazetteer
+    |
+    v
+Extracted Product Identity
+    |
+    v
+SQLite Persistence
+    |
+    v
+RapidFuzz Recall Matching
+    |
+    v
+Evidence Retrieval
+    |
+    v
+MiniLM Embeddings + FAISS
+    |
+    v
+Optional Ollama Explanation
+```
+
+### OCR and document processing
+
+- PyMuPDF reads native text from searchable PDF pages.
+- Scanned pages and standalone images use Tesseract OCR.
+- Images are grayscale-adjusted, contrasted, and enlarged when needed.
+- Orientation detection and correction are applied before OCR when supported.
+
+### Product identity extraction
+
+The extractor combines:
+
+- The `en_core_web_sm` spaCy model.
+- Regex patterns for model and serial numbers.
+- A brand gazetteer for common consumer-product manufacturers.
+- Category rules for appliances and electronics.
+
+### Recall matching
+
+Recall matching uses RapidFuzz across brand, model, and product-name fields. It also:
+
+- Rejects incompatible model numbers when both sides provide one.
+- Attempts to avoid substring false positives for short brand codes.
+- Normalizes formatting differences such as hyphens and spaces.
+- Prevents duplicate matches from repeated processing.
+
+Matching scores indicate similarity; they do not prove that a physical product is recalled.
+
+### Evidence and RAG
+
+Evidence passages are stored in SQLite and embedded with `sentence-transformers/all-MiniLM-L6-v2`. FAISS ranks the evidence for a user question. Ollama then drafts an answer from the retrieved context only.
+
+If Ollama or the local model is unavailable, the application continues to show the source evidence and a clear service fallback message.
+
+---
+
+## Application Pages
+
+1. **Dashboard** - Database totals and recent documents, products, and recall matches.
+2. **Document Upload & Extraction** - Upload a document and run the complete processing pipeline.
+3. **Recall Analysis & AI Assistant** - Review potential matches, source URLs, evidence, and AI answers.
+4. **CPSC Recall Intelligence** - Search and inspect recall records stored locally.
+5. **Architecture & About** - View the pipeline and project information.
+
+---
+
+## Technology Stack
+
+| Area | Technology |
+|---|---|
+| UI | Streamlit |
+| OCR | PyMuPDF, Tesseract, Pillow |
+| NLP | spaCy `en_core_web_sm` |
+| Matching | RapidFuzz |
+| Database | SQLAlchemy 2.0, SQLite |
+| Validation | Pydantic v2 |
+| Recall data | CPSC SaferProducts.gov API |
+| Embeddings | `sentence-transformers/all-MiniLM-L6-v2` |
+| Vector retrieval | FAISS `IndexFlatIP` |
+| Optional LLM | Ollama `llama3.2:3b` |
+| Tests | pytest, Streamlit AppTest |
+
+---
+
+## Project Structure
 
 ```text
 ProofGuard/
 ├── app/
-│   ├── api/                        # API package stub (reserved for REST endpoints)
-│   ├── db/
-│   │   ├── database.py             # SQLite engine & SessionLocal
-│   │   ├── init_db.py              # SQLAlchemy schema initialization
-│   │   └── models.py               # Product, Document, Recall, ProductRecallMatch, Evidence
-│   ├── extraction/
-│   │   └── product_extractor.py    # spaCy NER + regex + brand gazetteer extractor
-│   ├── matching/
-│   │   └── matcher.py              # RapidFuzz weighted brand/model/name matcher
-│   ├── ocr/
-│   │   └── document_processor.py   # PyMuPDF + Tesseract OCR with preprocessing & OSD
-│   ├── rag/
-│   │   ├── evidence_retriever.py   # Product & recall evidence extraction/persistence
-│   │   ├── vector_retriever.py     # SentenceTransformer (all-MiniLM-L6-v2) + FAISS search
-│   │   └── rag_pipeline.py         # Evidence-grounded Ollama (llama3.2:3b) RAG pipeline
-│   ├── recalls/
-│   │   ├── cpsc_collector.py       # Official CPSC SaferProducts API collector & normalizer
-│   │   └── import_recalls.py       # Idempotent SQLite recall importer/upserter
-│   ├── services/
-│   │   └── document_service.py     # Persistence, dashboard metrics, and match/evidence loaders
-│   └── schemas.py                  # Pydantic v2 schemas
+│   ├── db/                # SQLAlchemy engine, schema, and ORM models
+│   ├── extraction/        # Product brand, model, serial, and category extraction
+│   ├── matching/          # RapidFuzz recall matching
+│   ├── ocr/               # PDF/image text extraction and OCR preprocessing
+│   ├── rag/               # Evidence retrieval, FAISS, and Ollama pipeline
+│   ├── recalls/           # CPSC collection, normalization, and SQLite import
+│   ├── services/          # Workflow and dashboard business logic
+│   └── schemas.py         # Pydantic request and response schemas
 ├── data/
-│   ├── invoices/                   # Sample synthetic invoice PDF
-│   ├── manuals/                    # Sample washing machine manuals
-│   ├── recalls/                    # 562 CPSC recall records (JSON, CSV, metadata)
-│   └── test_documents/             # Synthetic positive and negative matching PDFs
-├── docs/                           # Team contribution documentation & Ticket 1 report
-├── tests/                          # Pytest test suite (110 tests)
-├── ui/
-│   └── app.py                      # Multi-page Streamlit application
-├── app.py                          # Top-level Streamlit launcher
-├── proofguard.db                   # SQLite database (562 CPSC recalls)
-└── requirements.txt                # Project dependencies
+│   ├── invoices/          # Synthetic sample invoice
+│   ├── manuals/           # Sample product manuals
+│   ├── recalls/           # CPSC JSON/CSV dataset and collection metadata
+│   └── test_documents/    # Positive and negative manual test PDFs
+├── docs/                  # Team contributions and project reports
+├── tests/                 # Unit, integration, UI, and end-to-end tests
+├── ui/app.py              # Streamlit page implementation
+├── app.py                 # Streamlit entry point
+├── proofguard.db          # Local SQLite database
+├── requirements.txt
+└── README.md
 ```
 
 ---
 
-## 4. Team Responsibilities & Deliverables
+## Prerequisites
 
-| Team Member | Responsibility | Key Modules |
-|---|---|---|
-| **Aswin (Lead)** | Architecture, DB Schema, Services, Evidence/FAISS/RAG, Frontend Integration | `app/db/`, `app/services/`, `app/rag/`, `ui/app.py` |
-| **Abhinav** | PDF Extraction, Preprocessing & Tesseract OCR | `app/ocr/document_processor.py` |
-| **Ashfaq** | CPSC Recall Collection, Dataset Validation & Importer | `app/recalls/cpsc_collector.py`, `app/recalls/import_recalls.py` |
-| **Arun** | Product Extraction & RapidFuzz Matching | `app/extraction/product_extractor.py`, `app/matching/matcher.py` |
-| **Vignesh** | Initial Streamlit Dashboard & Upload UI | `ui/app.py`, `app.py` |
+- Python 3.11 or later
+- Tesseract OCR
+- Optional: Ollama for live local AI explanations
+
+### Install Tesseract
+
+**Windows**
+
+Install Tesseract to `C:\Program Files\Tesseract-OCR\`. The application also detects it through the `TESSERACT_CMD` environment variable or the system `PATH`.
+
+**Ubuntu/Debian**
+
+```bash
+sudo apt update
+sudo apt install -y tesseract-ocr
+```
+
+**macOS**
+
+```bash
+brew install tesseract
+```
+
+### Install Ollama
+
+Install Ollama from [ollama.com](https://ollama.com/download), then run:
+
+```bash
+ollama pull llama3.2:3b
+ollama serve
+```
+
+Ollama is optional. OCR, extraction, matching, evidence retrieval, and recall browsing do not require it.
 
 ---
 
-## 5. Setup & Installation
+## Setup
 
-### Prerequisites
-- **Python:** 3.11+
-- **Tesseract OCR:**
-  - Windows: Install to `C:\Program Files\Tesseract-OCR\tesseract.exe` (or set `TESSERACT_CMD`).
-  - Linux: `sudo apt update && sudo apt install -y tesseract-ocr`
-  - macOS: `brew install tesseract`
-- **Ollama (for live AI explanations):**
-  - Install from [ollama.com](https://ollama.com/download), then pull the model and start the server:
-    ```bash
-    ollama pull llama3.2:3b
-    ollama serve
-    ```
+From the repository root:
 
-### Python Dependencies
 ```bash
 cd ProofGuard
 python -m venv venv
-# Activate venv, then:
-pip install -r requirements.txt
+```
+
+Activate the environment:
+
+**Windows PowerShell**
+
+```powershell
+.\venv\Scripts\Activate.ps1
+```
+
+**Windows Command Prompt**
+
+```bat
+venv\Scripts\activate.bat
+```
+
+**Linux/macOS**
+
+```bash
+source venv/bin/activate
+```
+
+Install dependencies and the spaCy language model:
+
+```bash
+python -m pip install --upgrade pip
+python -m pip install -r requirements.txt
 python -m spacy download en_core_web_sm
 ```
 
-### Database Initialization & Recall Import
-```bash
-# Initialize SQLite tables (creates proofguard.db if missing)
-python -m app.db.init_db
+Initialize the database and import the bundled CPSC dataset:
 
-# Import CPSC recalls from data/recalls/cpsc_recalls.json (idempotent upsert)
+```bash
+python -m app.db.init_db
 python -m app.recalls.import_recalls
 ```
 
+The bundled recall data contains 562 normalized CPSC records. Importing is an idempotent upsert.
+
 ---
 
-## 6. Running the Application
+## Run the Application
 
 ```bash
 streamlit run app.py
-# or
+```
+
+Open `http://localhost:8501`.
+
+You can also run the UI module directly:
+
+```bash
 streamlit run ui/app.py
 ```
 
-Open `http://localhost:8501` in your browser. Views included:
-1. **Dashboard:** Metrics for uploaded documents, processed documents, identified products, recall matches, and CPSC recalls, plus recent results tables.
-2. **Document Upload & Extraction:** Upload PDF/PNG/JPG/JPEG files to run OCR, extract product identity, match recalls, persist evidence, and inspect AI explanations.
-3. **Recall Analysis & AI Assistant:** Select any identified product, refresh RapidFuzz matching, review potential recall details & supporting evidence, and ask questions via FAISS + optional local Ollama.
-4. **CPSC Recall Intelligence:** Search and inspect the stored CPSC recall repository.
-5. **Architecture & About:** End-to-end pipeline overview and team matrix.
+---
+
+## Configuration
+
+Copy `.env.example` to `.env` when local overrides are needed:
+
+```text
+TESSERACT_CMD=C:\Program Files\Tesseract-OCR\tesseract.exe
+```
+
+The SQLite location is resolved to `ProofGuard/proofguard.db` by `app/db/database.py`. The CPSC API endpoint in the collector is `https://www.saferproducts.gov/RestWebServices/Recall`.
 
 ---
 
-## 7. Automated Test Suite
+## Testing
 
-Run all 110 tests from `ProofGuard/`:
+Run the complete suite from `ProofGuard/`:
+
 ```bash
 python -m pytest tests/ -v
 ```
 
-| Test File | Tests | Scope |
-|---|---:|---|
-| `tests/test_extraction.py` | 52 | Product attribute & OCR-noise extraction |
-| `tests/test_ocr.py` | 16 | Searchable PDF, scanned PDF, image OCR, orientation, error handling |
-| `tests/test_matching.py` | 12 | RapidFuzz positive, negative, and DB persistence/dedup cases |
-| `tests/test_recalls.py` | 11 | CPSC normalization, official URL validation, dataset & isolated re-import checks |
-| `tests/test_schemas.py` | 5 | Pydantic v2 validation |
-| `tests/test_document_service.py` | 3 | Persistence, dashboard metrics, recall matching service |
-| `tests/test_workflow_e2e.py` | 3 | Ticket 1 & Ticket 2 end-to-end workflows (PDF/Image -> FAISS -> RAG) |
-| `tests/test_integration.py` | 2 | SQLAlchemy + Pydantic model integration |
-| `tests/test_ui_integration.py` | 2 | Streamlit `AppTest` UI & AI workflow integration |
-| `tests/test_evidence_retriever.py` | 1 | Evidence extraction & duplicate prevention |
-| `tests/test_rag_pipeline.py` | 1 | RAG prompt & evidence response (with `ollama.chat` mocked) |
-| `tests/test_vector_retriever.py` | 1 | `all-MiniLM-L6-v2` + FAISS cosine retrieval |
-| `tests/test_sample_match_scenarios.py` | 1 | Actual CPSC positive sample and synthetic no-match control |
-| **Total** | **110** | **110 passing** (isolated test DBs; `ollama.chat` mocked where LLM is invoked) |
+The suite currently collects 113 tests covering extraction, OCR, recall normalization and import, fuzzy matching, schema and database integration, evidence retrieval, FAISS, RAG, Streamlit UI integration, and end-to-end workflows.
 
-> **Note on Live Ollama Verification:** Automated RAG, UI, and E2E tests mock `ollama.chat` so the suite runs deterministically without requiring a running Ollama server. Live `llama3.2:3b` generation requires the Ollama daemon running locally on `http://localhost:11434`.
+LLM-related tests mock `ollama.chat`, so the full test suite does not require a running Ollama server.
 
-Manual positive and negative PDF fixtures are in [`data/test_documents/`](data/test_documents/). See its README for the official CPSC source and interpretation notes.
+For a manual UI verification, use the positive and negative fixtures in [`data/test_documents/`](data/test_documents/). Their expected behavior and source limitations are documented in [`data/test_documents/README.md`](data/test_documents/README.md).
 
-### Recall source links and incomplete models
+---
 
-The recall collector preserves the source URL provided with a CPSC record. The importer stores it in SQLite, the matcher returns it with the candidate, and the UI displays it. The URL is sourced from the recall record, not generated by Ollama. Some imported records have no model numbers; the UI warns when this is true because a candidate may then rely on brand/product-name similarity and may be a false positive. Verify the exact model and serial range in the CPSC notice.
+## Recall Data and Verification
+
+The CPSC data is stored locally for fast matching and review. Provenance and collection details are available in:
+
+- `data/recalls/cpsc_recalls.json`
+- `data/recalls/cpsc_recalls.csv`
+- `data/recalls/collection_metadata.json`
+
+ProofGuard preserves source URLs supplied with normalized recall records. The UI displays those links and the retrieved evidence. Ollama does not create recall IDs or source URLs and does not confirm whether a product is recalled.
+
+Before taking action:
+
+- Verify the brand, exact model number, and serial-number range against the linked CPSC notice.
+- Review all matching evidence rather than relying only on a similarity score.
+- Treat the positive synthetic fixture as a `potential match`, not as proof that a real appliance is recalled.
+- Treat a negative fixture or no-match result as a software test result, not a guarantee that no recall exists.
+
+---
+
+## Known Limitations
+
+- The bundled recall dataset is limited to the CPSC product categories used during collection.
+- OCR quality depends on document resolution, scan quality, fonts, and language.
+- Missing model numbers can reduce matching confidence or allow false positives.
+- RapidFuzz scores are heuristics, not probabilistic recall predictions.
+- Ollama can only explain retrieved evidence; it cannot independently verify CPSC records.
+- A local match does not establish the identity or recall status of a specific physical unit.
+
+For a complete implementation guide and remaining-work analysis, see [`docs/PROJECT_COMPLETE_GUIDE.md`](docs/PROJECT_COMPLETE_GUIDE.md).
+
+---
+
+## Team
+
+| Team Member | Responsibility |
+|---|---|
+| Aswin | Architecture, database, services, evidence/FAISS/RAG, Streamlit integration |
+| Abhinav | OCR and image preprocessing |
+| Ashfaq | CPSC collection, recall normalization, and importer |
+| Arun | Product extraction and RapidFuzz matching |
+| Vignesh | Initial Streamlit dashboard and upload interface |
+
+---
+
+## Disclaimer
+
+ProofGuard is an academic and informational prototype. It is not a safety certification system, legal advice, or a substitute for the official CPSC recall database or manufacturer support. Always verify recall status using official recall notices and manufacturer information.

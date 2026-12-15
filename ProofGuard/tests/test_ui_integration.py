@@ -118,4 +118,29 @@ def test_streamlit_ui_dashboard_and_recall_analysis(tmp_path, monkeypatch):
     at.sidebar.radio[0].set_value("🔍 CPSC Recall Intelligence").run()
     assert not at.exception
 
+    # Add a product without a document and confirm it follows the recall workflow.
+    at.sidebar.radio[0].set_value("📄 Document Upload & Extraction").run()
+    manual_fields = {
+        widget.label: widget
+        for widget in at.text_input
+        if widget.key in {
+            "manual_product_name",
+            "manual_brand",
+            "manual_model_number",
+        }
+    }
+    manual_fields["Product Name"].set_value("Samsung Top-Load Washing Machines")
+    manual_fields["Brand"].set_value("Samsung")
+    manual_fields["Model Number"].set_value("WA50B5100AW/US")
+    next(button for button in at.button if button.label == "Save Product & Check Recalls").click()
+    at.run()
+    assert not at.exception
+    assert any("Product details saved" in message.value for message in at.success)
+
+    with TestSessionLocal() as db:
+        manual_product = db.query(Product).filter_by(model_number="WA50B5100AW/US").order_by(Product.id.desc()).first()
+        assert manual_product is not None
+        assert manual_product.documents == []
+        assert len(manual_product.matches) == 1
+
     test_engine.dispose()
